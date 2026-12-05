@@ -9,6 +9,7 @@ shellcheck --exclude=SC1091 --source-path=./internal/bootfs/assets \
            ./pi-gen-sources/prepare.sh \
            ./pi-gen-sources/00-glovebox/00-run.sh \
            ./pi-gen-sources/00a-nodoc/00-run.sh \
+           ./radxa-a733-sources/build-image.sh \
            ./scripts/install.sh \
            ./internal/bootfs/assets/glovebox-boot-maintenance \
            ./scripts/publish.sh

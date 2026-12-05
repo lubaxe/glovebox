@@ -79,3 +79,29 @@ func TestReadFailsWithoutProc(t *testing.T) {
 		t.Error("err = nil, want an error")
 	}
 }
+
+func TestReadMultiZoneThermalAndFallbackWiFi(t *testing.T) {
+	cubieFS := fstest.MapFS{
+		"proc/uptime":                          piFS["proc/uptime"],
+		"proc/loadavg":                         piFS["proc/loadavg"],
+		"proc/meminfo":                         {Data: []byte("MemTotal:        1024000 kB\nMemAvailable:     820000 kB\n")},
+		"proc/device-tree/model":               {Data: []byte("Radxa Cubie A7Z\x00")},
+		"sys/class/thermal/thermal_zone0/type": {Data: []byte("npu-thermal\n")},
+		"sys/class/thermal/thermal_zone0/temp": {Data: []byte("38000\n")},
+		"sys/class/thermal/thermal_zone1/type": {Data: []byte("cpu0-thermal\n")},
+		"sys/class/thermal/thermal_zone1/temp": {Data: []byte("51250\n")},
+		"proc/net/wireless": {Data: []byte("Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n" +
+			" face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n" +
+			" wlp1s0: 0000   65.  -49.  -256        0      0      0      0      0        0\n")},
+	}
+	info, err := reader(cubieFS).Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.CPUTempC == nil || *info.CPUTempC != 51.25 {
+		t.Errorf("CPUTempC = %v, want 51.25", info.CPUTempC)
+	}
+	if info.WiFiSignal == nil || *info.WiFiSignal != -49 {
+		t.Errorf("WiFiSignal = %v, want -49", info.WiFiSignal)
+	}
+}

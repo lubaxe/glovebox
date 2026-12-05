@@ -215,7 +215,7 @@ func (g *Gadget) firstUDC() (string, error) {
 		return "", fmt.Errorf("finding USB device controller: %w", err)
 	}
 	if len(entries) == 0 {
-		return "", errors.New("no USB device controller; is dtoverlay=dwc2 set in config.txt?")
+		return "", errors.New("no USB device controller; is USB peripheral/OTG mode enabled (e.g. dtoverlay=dwc2 on Raspberry Pi, or OTG overlay on Radxa/Armbian)?")
 	}
 	return entries[0].Name(), nil
 }

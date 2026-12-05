@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/lubaxe/glovebox/internal/system"
+	"golang.org/x/sys/cpu"
 )
 
 const (
@@ -34,13 +35,28 @@ const (
 	Label = "glovebox-crypt"
 	// Name is the device-mapper name: the open volume is /dev/mapper/backingfiles.
 	Name = "backingfiles"
-	// Cipher is Adiantum, made for CPUs without AES instructions.
+	// Cipher is Adiantum, used on CPUs without hardware AES instructions (e.g. Pi Zero 2 W).
 	Cipher = "xchacha12,aes-adiantum-plain64"
+	// CipherAES is AES-XTS, used on CPUs with hardware AES instructions (e.g. Cubie A7Z).
+	CipherAES = "aes-xts-plain64"
 	// KeySize is the device key file's size in bytes.
 	KeySize          = 64
 	luksMetadataSize = 16 << 10
 	luksKeyslotsSize = 16 << 20
 )
+
+// hasHardwareAES reports whether the CPU has hardware AES instructions.
+// Replaced in tests.
+var hasHardwareAES = func() bool {
+	return cpu.ARM64.HasAES || cpu.X86.HasAES
+}
+
+func formatCipher() (cipher, keySize string) {
+	if hasHardwareAES() {
+		return CipherAES, "512"
+	}
+	return Cipher, "256"
+}
 
 // Volume is the encrypted volume holding backingfiles.
 type Volume struct {
@@ -144,9 +160,10 @@ func (v *Volume) Format(ctx context.Context, dev string) error {
 	}
 	// The key is random, so a slow key derivation buys nothing and would
 	// only delay the car's drive at every start.
+	cipher, keySize := formatCipher()
 	_, err := v.Runner.Run(ctx, "cryptsetup", "luksFormat", "-q", "--type", "luks2",
 		"--luks2-metadata-size", strconv.Itoa(luksMetadataSize), "--luks2-keyslots-size", strconv.Itoa(luksKeyslotsSize),
-		"--cipher", Cipher, "--key-size", "256", "--sector-size", "4096",
+		"--cipher", cipher, "--key-size", keySize, "--sector-size", "4096",
 		"--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000",
 		"--label", Label, "--key-file", v.KeyFile, dev)
 	if err != nil {

@@ -11,6 +11,8 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hirochachacha/go-smb2"
@@ -123,6 +125,7 @@ type smbSession struct {
 	share    *smb2.Share
 	folder   string
 	parallel int
+	dirs     map[string]bool
 }
 
 func (s *smbSession) full(remote string) string {
@@ -147,10 +150,14 @@ func (s *smbSession) Upload(ctx context.Context, remote string, r io.ReaderAt, s
 func (s *smbSession) UploadVia(ctx context.Context, remote, tmpName string, r io.ReaderAt, size int64) (err error) {
 	share := s.share.WithContext(ctx)
 	full := s.full(remote)
-	if dir := path.Dir(full); dir != "." {
+	if dir := path.Dir(full); dir != "." && !s.dirs[dir] {
 		if err := share.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("creating %s: %w", dir, err)
 		}
+		if s.dirs == nil {
+			s.dirs = map[string]bool{}
+		}
+		s.dirs[dir] = true
 	}
 	tmp := s.full(tmpName)
 	_ = share.Remove(full + ".partial") // left by versions that used a fixed name
@@ -197,28 +204,50 @@ func (s *smbSession) Close() error {
 	return err
 }
 
+const smbChunkSize = 1 << 20
+
+var smbBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, smbChunkSize)
+		return &b
+	},
+}
+
 // parallelCopy copies size bytes from src to dst in chunks, with up to
 // workers writes in flight, so the next request is on the wire while the
 // server handles the previous one.
 func parallelCopy(dst io.WriterAt, src io.ReaderAt, size int64, workers, chunk int) error {
 	offsets := make(chan int64)
 	errs := make(chan error, workers)
+	var failed atomic.Bool
 	for i := 0; i < workers; i++ {
 		go func() {
-			buf := make([]byte, chunk)
+			var buf []byte
+			if chunk == smbChunkSize {
+				bp := smbBufPool.Get().(*[]byte)
+				buf = *bp
+				defer smbBufPool.Put(bp)
+			} else {
+				buf = make([]byte, chunk)
+			}
 			for off := range offsets {
+				if failed.Load() {
+					continue
+				}
 				n := int(min(int64(chunk), size-off))
 				// ReadAt may return io.EOF along with a full last chunk
 				if m, err := src.ReadAt(buf[:n], off); m < n {
 					if err == nil || errors.Is(err, io.EOF) {
 						err = io.ErrUnexpectedEOF // the file shrank since it was listed
 					}
+					failed.Store(true)
 					errs <- fmt.Errorf("reading at %d: %w", off, err)
 					for range offsets { // let the producer finish
 					}
 					return
 				}
 				if _, err := dst.WriteAt(buf[:n], off); err != nil {
+					failed.Store(true)
 					errs <- err
 					for range offsets {
 					}
@@ -228,7 +257,7 @@ func parallelCopy(dst io.WriterAt, src io.ReaderAt, size int64, workers, chunk i
 			errs <- nil
 		}()
 	}
-	for off := int64(0); off < size; off += int64(chunk) {
+	for off := int64(0); off < size && !failed.Load(); off += int64(chunk) {
 		offsets <- off
 	}
 	close(offsets)

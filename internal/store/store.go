@@ -90,8 +90,10 @@ type Store struct {
 	cloneRange func(dst, src *os.File, srcOff, length, dstOff int64) error
 	now        func() time.Time
 
-	mu    sync.Mutex
-	state state
+	mu            sync.Mutex
+	state         state
+	statusVersion int64 // state.Version when statusCache was computed, or -1
+	statusCache   Status
 }
 
 type state struct {
@@ -123,7 +125,7 @@ type Status struct {
 // Open opens the store in dir, creating it if needed, and removes clones
 // that were interrupted.
 func Open(dir string, log *slog.Logger) (*Store, error) {
-	s := &Store{Dir: dir, Log: log, cloneRange: storage.CloneRange, now: time.Now}
+	s := &Store{Dir: dir, Log: log, cloneRange: storage.CloneRange, now: time.Now, statusVersion: -1}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -564,6 +566,9 @@ func (s *Store) Prune(low func() bool, archived func(rel string, size int64) boo
 				}
 			}
 			m.gone, removed = true, true
+			s.mu.Lock()
+			s.statusVersion = -1
+			s.mu.Unlock()
 			if !done {
 				dropped++
 				s.Log.Warn("out of space: deleted a minute of driving that wasn't archived yet", "minute", m.key)
@@ -634,8 +639,20 @@ func (s *Store) minutes() ([]*minute, error) {
 	return out, err
 }
 
-// Status counts what the store holds.
+// Status counts what the store holds. The file/byte/minute counts are cached
+// per store Version so status polling doesn't walk the store directory on every
+// request.
 func (s *Store) Status() Status {
+	s.mu.Lock()
+	ver := s.state.Version
+	if s.statusVersion == ver {
+		st := s.statusCache
+		st.Dropped, st.DroppedAt = s.state.Dropped, s.state.DroppedAt
+		s.mu.Unlock()
+		return st
+	}
+	s.mu.Unlock()
+
 	minutes, _ := s.minutes()
 	st := Status{Minutes: len(minutes)}
 	for _, m := range minutes {
@@ -644,8 +661,13 @@ func (s *Store) Status() Status {
 			st.Bytes += f.size
 		}
 	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.state.Version == ver {
+		s.statusVersion = ver
+		s.statusCache = st
+	}
 	st.Dropped, st.DroppedAt = s.state.Dropped, s.state.DroppedAt
 	return st
 }

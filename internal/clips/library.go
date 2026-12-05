@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // ErrNotFound means a file isn't in the index.
@@ -17,6 +18,9 @@ type Library struct {
 	*Index
 	// Snapshots returns the mounted snapshots.
 	Snapshots func() ([]Snapshot, error)
+
+	snapsMu sync.RWMutex
+	snaps   map[string]Snapshot
 }
 
 // NewLibrary returns a Library over the snapshots that list returns.
@@ -36,6 +40,9 @@ func (l *Library) Refresh() (map[string]Snapshot, error) {
 		byID[s.ID] = s
 	}
 	l.Index.Refresh(snaps)
+	l.snapsMu.Lock()
+	l.snaps = byID
+	l.snapsMu.Unlock()
 	return byID, nil
 }
 
@@ -50,6 +57,25 @@ func (l *Library) Open(snapshot, rel string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	return l.openFrom(snaps, snapshot, rel)
+}
+
+// OpenCurrent opens a file using the snapshots from the most recent Refresh,
+// avoiding a second snapshot listing when the caller just refreshed.
+func (l *Library) OpenCurrent(snapshot, rel string) (*os.File, error) {
+	if rel != path.Clean(rel) || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "../") {
+		return nil, ErrNotFound
+	}
+	l.snapsMu.RLock()
+	snaps := l.snaps
+	l.snapsMu.RUnlock()
+	if snaps == nil {
+		return l.Open(snapshot, rel)
+	}
+	return l.openFrom(snaps, snapshot, rel)
+}
+
+func (l *Library) openFrom(snaps map[string]Snapshot, snapshot, rel string) (*os.File, error) {
 	if _, ok := l.File(snapshot, rel); !ok {
 		return nil, ErrNotFound
 	}

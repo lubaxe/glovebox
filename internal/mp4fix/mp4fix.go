@@ -17,6 +17,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"sort"
 )
 
 // containers are the boxes on the path from the top level to 'ctts', 'stco'
@@ -103,13 +104,35 @@ func walk(r io.ReaderAt, start, end int64, depth int, found map[string][]int64) 
 	return nil
 }
 
+// Layout is the parsed, immutable presentation of an MP4 file (patched 'ctts'
+// offsets and/or fast-start or keyframes segments). It can be cached and
+// reused across concurrent HTTP range requests without re-parsing the file.
+type Layout struct {
+	size    int64
+	patch   []int64
+	segs    []segment
+	hadCTTS bool
+}
+
+// Open returns a fresh File reading r according to l.
+func (l *Layout) Open(r io.ReaderAt) *File {
+	return &File{
+		r:       r,
+		size:    l.size,
+		patch:   l.patch,
+		segs:    l.segs,
+		hadCTTS: l.hadCTTS,
+	}
+}
+
 // File is an io.ReadSeeker over an MP4 file that reads 'ctts' box types as
 // 'free' and, where it can, presents the index before the video data.
 type File struct {
-	r     io.ReaderAt
-	size  int64
-	pos   int64
-	patch []int64
+	r      io.ReaderAt
+	size   int64
+	pos    int64
+	segIdx int
+	patch  []int64
 	// segs, when set, lay out the presented file: pieces of the original
 	// and the rewritten index
 	segs    []segment
@@ -126,19 +149,98 @@ type segment struct {
 // maxMoov bounds the index read into memory; Tesla's are about 30 KB.
 const maxMoov = 8 << 20
 
-// NewFile wraps r, which holds an MP4 file of the given size.
-func NewFile(r io.ReaderAt, size int64) (*File, error) {
+// NewLayout parses r once and returns its reusable Layout.
+func NewLayout(r io.ReaderAt, size int64) (*Layout, error) {
+	if !isMP4(r, size) {
+		return &Layout{size: size}, nil
+	}
+	mdat, moov := -1, -1
+	multiMdat, multiMoov := false, false
+	truncated := false
+	var tops []header
+	var offs []int64
+	for off := int64(0); off < size; {
+		h, err := readHeader(r, off, size)
+		if err != nil {
+			truncated = true
+			break
+		}
+		switch h.typ {
+		case "mdat":
+			if mdat >= 0 {
+				multiMdat = true
+			} else {
+				mdat = len(tops)
+			}
+		case "moov":
+			if moov >= 0 {
+				multiMoov = true
+			} else {
+				moov = len(tops)
+			}
+		}
+		tops = append(tops, h)
+		offs = append(offs, off)
+		off += h.size
+	}
+
+	// Fast path: single 'moov' that fits in memory — read and walk it once in RAM.
+	if moov >= 0 && !multiMoov && tops[moov].size <= maxMoov {
+		moovAt, moovSize := offs[moov], tops[moov].size
+		index := make([]byte, moovSize)
+		if _, err := r.ReadAt(index, moovAt); err != nil {
+			return nil, err
+		}
+		found := map[string][]int64{}
+		if err := walk(bytes.NewReader(index), 0, moovSize, 0, found); err != nil {
+			return nil, err
+		}
+		ctts := found["ctts"]
+		hadCTTS := len(ctts) > 0
+		if !truncated && !multiMdat && mdat >= 0 && moov > mdat {
+			for _, at := range ctts {
+				copy(index[at:at+4], "free")
+			}
+			lo, hi := offs[mdat], moovAt
+			if shiftOffsets(index, found["stco"], 4, lo, hi, moovSize) &&
+				shiftOffsets(index, found["co64"], 8, lo, hi, moovSize) {
+				segs := []segment{
+					{at: 0, n: lo, src: 0},
+					{at: lo, n: moovSize, data: index},
+					{at: lo + moovSize, n: hi - lo, src: lo},
+				}
+				if end := moovAt + moovSize; end < size {
+					segs = append(segs, segment{at: end, n: size - end, src: end})
+				}
+				return &Layout{size: size, segs: segs, hadCTTS: hadCTTS}, nil
+			}
+		}
+		// Fast-start didn't apply; reuse the 'ctts' offsets we already found.
+		var patch []int64
+		if hadCTTS {
+			patch = make([]int64, len(ctts))
+			for i, at := range ctts {
+				patch[i] = moovAt + at
+			}
+		}
+		return &Layout{size: size, patch: patch, hadCTTS: hadCTTS}, nil
+	}
+
+	// Fallback: multiple or huge 'moov' boxes, or none (e.g. truncated clip).
 	patch, err := FindCTTS(r, size)
 	if err != nil {
 		return nil, err
 	}
-	f := &File{r: r, size: size, patch: patch, hadCTTS: len(patch) > 0}
-	if isMP4(r, size) {
-		if f.segs = faststart(r, size); f.segs != nil {
-			f.patch = nil // the rewritten index has them patched
-		}
+	return &Layout{size: size, patch: patch, hadCTTS: len(patch) > 0}, nil
+}
+
+// NewFile wraps r, which holds an MP4 file of the given size.
+func NewFile(r io.ReaderAt, size int64) (*File, error) {
+	l, err := NewLayout(r, size)
+	if err != nil {
+		return nil, err
 	}
-	return f, nil
+	return l.Open(r), nil
 }
 
 // Patched reports whether the file had any 'ctts' boxes.
@@ -146,70 +248,6 @@ func (f *File) Patched() bool { return f.hadCTTS }
 
 // FastStart reports whether reads present the index first.
 func (f *File) FastStart() bool { return f.segs != nil }
-
-// faststart lays out the file with 'moov' moved in front of 'mdat'. It
-// returns nil, and the file is served as it is, when the file isn't laid
-// out as expected: the index already first, more than one of either box,
-// chunk offsets that don't point into the video data, or 32-bit offsets
-// that would overflow.
-func faststart(r io.ReaderAt, size int64) []segment {
-	mdat, moov := -1, -1
-	var tops []header
-	var offs []int64
-	for off := int64(0); off < size; {
-		h, err := readHeader(r, off, size)
-		if err != nil {
-			return nil
-		}
-		switch h.typ {
-		case "mdat":
-			if mdat >= 0 {
-				return nil
-			}
-			mdat = len(tops)
-		case "moov":
-			if moov >= 0 {
-				return nil
-			}
-			moov = len(tops)
-		}
-		tops = append(tops, h)
-		offs = append(offs, off)
-		off += h.size
-	}
-	if mdat < 0 || moov < mdat || tops[moov].size > maxMoov {
-		return nil
-	}
-	moovAt, moovSize := offs[moov], tops[moov].size
-	index := make([]byte, moovSize)
-	if _, err := r.ReadAt(index, moovAt); err != nil {
-		return nil
-	}
-	found := map[string][]int64{}
-	if err := walk(bytes.NewReader(index), 0, moovSize, 0, found); err != nil {
-		return nil
-	}
-	for _, at := range found["ctts"] {
-		copy(index[at:at+4], "free")
-	}
-	// Everything from the start of 'mdat' to where 'moov' was moves up by
-	// the size of 'moov'; every chunk offset must point in there.
-	lo, hi := offs[mdat], moovAt
-	if !shiftOffsets(index, found["stco"], 4, lo, hi, moovSize) ||
-		!shiftOffsets(index, found["co64"], 8, lo, hi, moovSize) {
-		return nil
-	}
-	// before 'mdat' | 'moov' | 'mdat' up to where 'moov' was | after 'moov'
-	segs := []segment{
-		{at: 0, n: lo, src: 0},
-		{at: lo, n: moovSize, data: index},
-		{at: lo + moovSize, n: hi - lo, src: lo},
-	}
-	if end := moovAt + moovSize; end < size {
-		segs = append(segs, segment{at: end, n: size - end, src: end})
-	}
-	return segs
-}
 
 // shiftOffsets adds by to the width-byte chunk offsets of the boxes whose
 // type fields are at boxes in index, which must all lie in lo..hi.
@@ -278,28 +316,41 @@ func (f *File) Read(p []byte) (int, error) {
 
 // readSegment reads from the segment holding pos, up to its end.
 func (f *File) readSegment(p []byte) (int, error) {
-	for _, s := range f.segs {
-		if f.pos < s.at || f.pos >= s.at+s.n {
-			continue
-		}
-		in := f.pos - s.at
-		if rem := s.n - in; int64(len(p)) > rem {
-			p = p[:rem]
-		}
-		var n int
-		var err error
-		if s.data != nil {
-			n = copy(p, s.data[in:])
-		} else {
-			n, err = f.r.ReadAt(p, s.src+in)
-		}
-		f.pos += int64(n)
-		if err == io.EOF && n > 0 {
-			err = nil
-		}
-		return n, err
+	if len(f.segs) == 0 {
+		return 0, io.EOF
 	}
-	return 0, io.EOF
+	idx := f.segIdx
+	if idx < 0 || idx >= len(f.segs) || f.pos < f.segs[idx].at || f.pos >= f.segs[idx].at+f.segs[idx].n {
+		// Fast advance for sequential reads.
+		if idx+1 < len(f.segs) && f.pos >= f.segs[idx+1].at && f.pos < f.segs[idx+1].at+f.segs[idx+1].n {
+			idx++
+		} else {
+			idx = sort.Search(len(f.segs), func(i int) bool {
+				return f.segs[i].at+f.segs[i].n > f.pos
+			})
+			if idx >= len(f.segs) || f.pos < f.segs[idx].at {
+				return 0, io.EOF
+			}
+		}
+		f.segIdx = idx
+	}
+	s := f.segs[idx]
+	in := f.pos - s.at
+	if rem := s.n - in; int64(len(p)) > rem {
+		p = p[:rem]
+	}
+	var n int
+	var err error
+	if s.data != nil {
+		n = copy(p, s.data[in:])
+	} else {
+		n, err = f.r.ReadAt(p, s.src+in)
+	}
+	f.pos += int64(n)
+	if err == io.EOF && n > 0 {
+		err = nil
+	}
+	return n, err
 }
 
 // Seek implements io.Seeker.

@@ -140,7 +140,26 @@ func (r *Reader) memory() (total, avail uint64, err error) {
 }
 
 func (r *Reader) cpuTemp() *float64 {
-	data, err := fs.ReadFile(r.Root, "sys/class/thermal/thermal_zone0/temp")
+	// Multi-zone SoCs (e.g. Allwinner A733 / Cubie A7Z) expose separate GPU,
+	// NPU, DDR and CPU thermal zones; prefer a zone whose type mentions "cpu".
+	if zones, err := fs.Glob(r.Root, "sys/class/thermal/thermal_zone*"); err == nil {
+		for _, zone := range zones {
+			typ, err := fs.ReadFile(r.Root, zone+"/type")
+			if err != nil {
+				continue
+			}
+			if strings.Contains(strings.ToLower(string(typ)), "cpu") {
+				if c := r.readTemp(zone + "/temp"); c != nil {
+					return c
+				}
+			}
+		}
+	}
+	return r.readTemp("sys/class/thermal/thermal_zone0/temp")
+}
+
+func (r *Reader) readTemp(path string) *float64 {
+	data, err := fs.ReadFile(r.Root, path)
 	if err != nil {
 		return nil
 	}
@@ -152,27 +171,35 @@ func (r *Reader) cpuTemp() *float64 {
 	return &c
 }
 
-// wifiSignal reads the signal level of iface from /proc/net/wireless.
+// wifiSignal reads the signal level of iface from /proc/net/wireless, falling
+// back to the first active wireless interface if iface isn't present.
 func (r *Reader) wifiSignal(iface string) *int {
 	data, err := fs.ReadFile(r.Root, "proc/net/wireless")
 	if err != nil {
 		return nil
 	}
+	var fallback *int
 	for _, line := range strings.Split(string(data), "\n") {
 		// e.g. " wlan0: 0000   54.  -56.  -256        0      0      0      0     11        0"
 		name, rest, ok := strings.Cut(strings.TrimSpace(line), ":")
-		if !ok || name != iface {
+		if !ok {
 			continue
 		}
 		fields := strings.Fields(rest)
 		if len(fields) < 3 {
-			return nil
+			continue
 		}
 		dbm, err := strconv.Atoi(strings.TrimSuffix(fields[2], "."))
 		if err != nil {
-			return nil
+			continue
 		}
-		return &dbm
+		if name == iface {
+			return &dbm
+		}
+		if fallback == nil {
+			v := dbm
+			fallback = &v
+		}
 	}
-	return nil
+	return fallback
 }

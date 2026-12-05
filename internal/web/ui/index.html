@@ -80,8 +80,8 @@
           <span id="hud-status" class="hud-status">Reading recorded telemetry…</span>
         </div>
         <div class="viewer-actions">
-          <button id="viewer-info" type="button" class="icon-btn" aria-label="Clip details and telemetry" aria-controls="viewer-details" aria-expanded="false" title="Clip details and telemetry"><svg><use href="#i-gear"/></svg></button>
-          <button id="viewer-fullscreen" type="button" class="icon-btn" aria-label="Enter fullscreen" title="Enter fullscreen"><svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5"/></svg></button>
+          <button id="viewer-info" type="button" class="icon-btn" aria-label="Clip details and telemetry" aria-controls="viewer-details" aria-expanded="false" title="Clip details and telemetry (i)"><svg><use href="#i-gear"/></svg></button>
+          <button id="viewer-fullscreen" type="button" class="icon-btn" aria-label="Enter fullscreen" title="Enter fullscreen (f)"><svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5"/></svg></button>
           <a id="viewer-download" class="icon-btn" aria-label="Download selected camera" title="Download selected camera"><svg><use href="#i-download"/></svg></a>
           <a id="back" class="icon-btn" aria-label="Close viewer" title="Close viewer"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></a>
         </div>
@@ -92,9 +92,9 @@
           <details class="panel downloads"><summary><svg><use href="#i-download"/></svg> Downloads</summary><div id="downloads" class="file-chips"></div></details>
         </aside>
         <div class="controls">
-          <button class="icon-btn" id="prev" type="button" title="Previous minute" aria-label="Previous minute"><svg><use href="#i-prev"/></svg></button>
-          <button class="play-btn" id="play" type="button" title="Play / pause (space)" aria-label="Play"><svg><use href="#i-play"/></svg></button>
-          <button class="icon-btn" id="next" type="button" title="Next minute" aria-label="Next minute"><svg><use href="#i-next"/></svg></button>
+          <button class="icon-btn" id="prev" type="button" title="Previous minute ([)" aria-label="Previous minute"><svg><use href="#i-prev"/></svg></button>
+          <button class="play-btn" id="play" type="button" title="Play / pause (space or k)" aria-label="Play"><svg><use href="#i-play"/></svg></button>
+          <button class="icon-btn" id="next" type="button" title="Next minute (])" aria-label="Next minute"><svg><use href="#i-next"/></svg></button>
           <span id="clock" class="clock">--:--:--</span>
           <input id="scrub" type="range" min="0" max="0" step="0.1" value="0" aria-label="Position">
           <select id="quality" aria-label="Video quality" title="Low: keyframes only, for weak Wi-Fi"><option value="full">Full</option><option value="low">Low data</option></select>

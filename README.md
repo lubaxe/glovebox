@@ -5,8 +5,8 @@
 <h1 align="center">Glovebox</h1>
 
 <p align="center">
-  <b>TeslaCam and Sentry Mode backup to your own NAS, from a Raspberry Pi Zero 2 W in your glovebox.</b><br>
-  No cloud required. No subscription. Nothing leaves your home network unless you pick a cloud drive.
+  <b>Automatic TeslaCam &amp; Sentry Mode backups to your own NAS — from a tiny board in your glovebox.</b><br>
+  No cloud required. No subscription. Your footage stays on your home network unless you choose a cloud drive.
 </p>
 
 <p align="center">
@@ -20,6 +20,7 @@
   <a href="https://github.com/lubaxe/glovebox/actions/workflows/go.yml"><img src="https://github.com/lubaxe/glovebox/actions/workflows/go.yml/badge.svg" alt="Tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0 license"></a>
   <img src="https://img.shields.io/badge/Raspberry%20Pi-Zero%202%20W-c51a4a" alt="Raspberry Pi Zero 2 W">
+  <img src="https://img.shields.io/badge/Radxa-Cubie%20A7Z-00b894" alt="Radxa Cubie A7Z">
   <img src="https://img.shields.io/badge/Go-1.27-00add8" alt="Go 1.27">
   <a href="https://buymeacoffee.com/lubaxe"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-ffdd00?logo=buymeacoffee&logoColor=000" alt="Buy me a coffee"></a>
 </p>
@@ -28,11 +29,11 @@
   <img src="docs/screenshots/overview.png" alt="The Glovebox overview page: car connected, backed up to the NAS, keep-awake paired, and the latest Sentry and saved events">
 </p>
 
-Glovebox plugs into your Tesla's USB port and becomes its dashcam drive. Your car records to it as usual. When you park at home, your Sentry Mode events, saved clips and (if you like) all your driving footage copy themselves over Wi-Fi to your NAS (Unraid, Synology, TrueNAS or any server, over SMB, NFS or rsync) or to cloud storage with rclone. Browse and play everything from any browser on your network, and keep the footage on the Pi encrypted with a key that's yours, not Tesla's.
+Glovebox replaces the USB stick in your Tesla's glovebox. Your car records to it just like normal — and the moment you pull into your garage, your Sentry Mode events, saved clips, and (optionally) all of your driving footage copy themselves over Wi-Fi to your home NAS (Unraid, Synology, TrueNAS, or any SMB/NFS/rsync server) or cloud storage via rclone. Watch all six cameras in sync from any phone or browser on your network, and optionally encrypt the card with a key only you hold.
 
 <sub>Glovebox is free and open source. If it's useful to you, you can <a href="https://buymeacoffee.com/lubaxe">buy me a coffee</a> ☕</sub>
 
-**Contents:** [Features](#features) · [What you need](#what-you-need) · [Getting started](#getting-started) · [Using Glovebox](#using-glovebox) · [Encryption](#encryption) · [How it works](#how-it-works) · [Is it safe?](#is-it-safe) · [FAQ](#faq) · [Development](#development)
+**Contents:** [Features](#features) · [Supported hardware](#supported-hardware) · [Getting started](#getting-started) · [Using Glovebox](#using-glovebox) · [Encryption](#encryption) · [How it works](#how-it-works) · [Is it safe?](#is-it-safe) · [FAQ](#faq) · [Development](#development)
 
 ## Features
 
@@ -72,42 +73,62 @@ Glovebox plugs into your Tesla's USB port and becomes its dashcam drive. Your ca
 
 <sub>Screenshots show real footage from a Model 3; the names, addresses and status are made up.</sub>
 
-## What you need
+## Supported hardware
+
+Glovebox supports two pocket-sized boards that fit cleanly inside a Tesla glovebox and run directly off the car's USB port:
+
+| | **Raspberry Pi Zero 2 W** | **Radxa Cubie A7Z (1 GB)** |
+|---|---|---|
+| **Best for** | Lowest cost, simplest plug-and-play setup | Fast 5 GHz Wi-Fi 6 backups & HW4 full-drive archiving |
+| **Wi-Fi** | 2.4 GHz Wi-Fi 4 (~2.5–3.5 MB/s backups) | Dual-band **Wi-Fi 6** (5–10× faster backups) |
+| **Bluetooth** | Bluetooth 4.2 (keep-awake supported) | Bluetooth 5.4 (keep-awake supported) |
+| **CPU & RAM** | 4-core Cortex-A53, 512 MB RAM | 8-core Allwinner A733, 1 GB RAM |
+| **Encryption** | Software Adiantum (~100+ MB/s) | Hardware **ARMv8.2 AES/SHA** (fast LUKS2 & SMB 3.1.1) |
+| **Cable** | Micro-USB data cable (into **USB** port, not PWR) | USB-C data cable (into **USB 2.0 OTG** port) |
+| **Setup guide** | [docs/install.md](docs/install.md) | [docs/cubie-a7z.md](docs/cubie-a7z.md) |
+
+### What else you need
 
 | | |
 |---|---|
-| **A Raspberry Pi Zero 2 W** | Small enough for the glovebox, and it's the right kind of Pi: it can act as a USB drive. |
-| **A microSD card** | A high-endurance card, 64 GB or more; 128–256 GB for more history on HW4 cars. For example SanDisk High Endurance or Samsung PRO Endurance. |
-| **A USB cable** | Micro-USB to whatever your car's glovebox port is (USB-C on recent cars). It must carry data, not just power. It goes into the Pi's **USB** port, not **PWR**: one cable powers the Pi and carries the drive. |
-| **Somewhere to back up to** | A NAS or server reachable from your garage over 2.4 GHz Wi-Fi, with an SMB share, an NFS export or SSH and rsync; or a cloud drive through rclone. A user and folder just for Glovebox is a good idea. |
-| **A Tesla** | Tested on a 2026 Model 3 (HW4). Glovebox uses the standard TeslaCam drive, so other models should work too. |
-| **A key card** (optional) | To pair keep-awake, once. |
+| **A high-endurance microSD card** | 64 GB minimum; **128–256 GB** recommended for HW4 cars (~16 GB/hour of driving). Examples: SanDisk Max/High Endurance or Samsung PRO Endurance. |
+| **A data-capable USB cable** | Must carry data, not just power. One cable powers the board and connects the dashcam drive. |
+| **Somewhere to back up to** | A NAS or server reachable from your garage (SMB, NFS, or rsync over SSH), or cloud storage via rclone. |
+| **A Tesla** | Tested on a 2026 Model 3 (HW4); works with any Tesla that supports standard TeslaCam USB drives. |
+| **A Tesla key card** *(optional)* | Needed once if you want Bluetooth keep-awake while backing up. |
+| **Cubie A7Z extras** *(if using Cubie A7Z)* | Attach the bundled dual-band FPC antenna (for 5 GHz garage reception) and a small stick-on passive heatsink on the A733 SoC. |
 
 ## Getting started
 
+### Option 1: Raspberry Pi Zero 2 W (flash & go)
+
 1. **Flash the card.** Download `glovebox-<version>-image.zip` from the [latest release](https://github.com/lubaxe/glovebox/releases/latest) and write it with [Raspberry Pi Imager](https://www.raspberrypi.com/software/) (Choose OS → **Use custom**). When Imager offers to customise settings, choose **No**.
-2. **Plug it in.** Put the card in the Pi and connect the Pi's **USB** port (not **PWR**) to the car's glovebox USB port. A phone charger or a computer works too, for setting up at your desk. The car sees its dashcam drive within about 20 seconds.
-3. **Join Glovebox-XXXX.** After a couple of minutes the Pi offers its own Wi-Fi network, named **Glovebox-** and four characters. Join it with your phone; the setup page opens by itself (if it doesn't, open `http://192.168.66.1`).
+2. **Plug it in.** Insert the microSD card and plug the Pi's **USB** port (not **PWR**) into your car's glovebox USB port (or a phone charger at your desk for initial setup). The car sees its dashcam drive within ~20 seconds.
+3. **Join `Glovebox-XXXX`.** After a couple of minutes, join the **Glovebox-XXXX** Wi-Fi network from your phone. The setup wizard opens automatically (or visit `http://192.168.66.1`).
 4. **Follow the wizard:**
-   - **Wi-Fi:** pick your home network and enter its password. The Pi Zero 2 W only does 2.4 GHz.
-   - **Backups:** pick an SMB share, NFS export, rsync over SSH or rclone, fill in the details and press *Test the connection*. Glovebox checks it can reach the server, log in, and write, read back and delete a test file.
-   - **Extra drives** (optional): music, a light show or Boombox sounds, copied from folders on your server.
-   - **Your car:** enter your VIN, then pair keep-awake on the **Car** page: press *Send pairing request*, lay a key card on the phone charging pad and confirm on the car's screen.
-   - **Finish.** The setup network turns off. From now on Glovebox is at `http://glovebox.local:8080` on your home network.
+   - **Wi-Fi:** pick your home network (2.4 GHz on Pi Zero 2 W) and enter the password.
+   - **Backups:** choose SMB, NFS, rsync over SSH, or rclone and press **Test the connection**.
+   - **Extra drives** *(optional)*: add Music, LightShow, or Boombox drives synced from folders on your NAS.
+   - **Your car** *(optional)*: enter your VIN, press **Send pairing request** on the **Car** page, tap your key card on the console, and confirm on the car's screen.
+   - **Finish.** The setup network turns off and Glovebox is ready at `http://glovebox.local:8080`.
 
-That's it. When you park at home, clips start copying to your NAS on their own, and the Overview page shows the progress.
+### Option 2: Radxa Cubie A7Z (Wi-Fi 6 upgrade)
 
-The full guide, with troubleshooting, is in [docs/install.md](docs/install.md).
+1. **Flash the image.** Use a pre-built `glovebox-<version>-cubie-a7z.img.xz` image (from the **Build Cubie A7Z image** GitHub Actions workflow) with Raspberry Pi Imager or balenaEtcher — or flash Radxa's official Debian 13 (Trixie) CLI image and run the one-line installer below.
+2. **Plug into the USB 2.0 Type-C OTG port** (not the USB 3.1 host port) with the FPC antenna attached.
+3. **Follow the same phone wizard** on **Glovebox-XXXX** (or `http://glovebox.local:8080`). Glovebox automatically tunes itself for the Cubie A7Z's 1 GB RAM, 8 cores, hardware AES, and Wi-Fi 6.
 
-### Other boards, or an existing Raspberry Pi OS
+See the full Cubie A7Z checklist and tuning guide in [docs/cubie-a7z.md](docs/cubie-a7z.md), and full Pi instructions/troubleshooting in [docs/install.md](docs/install.md).
 
-The image is only for the Pi Zero 2 W, the board Glovebox is built and tested for. On anything else, or on a Pi already running Raspberry Pi OS Lite, use the installer:
+### Installing on an existing Debian / Raspberry Pi OS system
+
+Already running Raspberry Pi OS Lite or Debian 13 CLI on a compatible USB-OTG board? Install Glovebox without reflashing:
 
 ```sh
 curl -fsSL https://github.com/lubaxe/glovebox/releases/latest/download/install.sh | sudo bash
 ```
 
-It first checks the board and stops if Glovebox can't work there (run it with `GLOVEBOX_CHECK_ONLY=1` to only check). The board needs a USB port that can act as a drive (Pi Zero, Zero W and Zero 2 W; Pi 4 and 5 on their USB-C port; some other boards), Wi-Fi, and ideally Bluetooth. A Pi 4 or 5 needs more power than many cars' USB ports give; Pi 1, 2 and 3B can't act as a USB drive at all. Once it's installed, open `http://<the board's name>.local:8080` and the same wizard starts.
+Run with `GLOVEBOX_CHECK_ONLY=1` first to verify board compatibility without making any changes. Once installed, open `http://<hostname>.local:8080` to run the setup wizard.
 
 ## Using Glovebox
 
@@ -117,12 +138,12 @@ When your NAS is reachable, Glovebox copies new clips on its own: Sentry events 
 
 It can back up to:
 
-- **An SMB share**, with a built-in client (SMB 2.1 by default, as it's fastest on the Pi Zero 2 W).
+- **An SMB share**, with a built-in client (SMB 2.1 by default on Pi Zero 2 W; SMB 3.1.1 with parallel uploads on Cubie A7Z).
 - **An NFS export**, mounted only while backing up.
-- **A folder on any server with rsync over SSH.** Glovebox makes its own key and shows it in setup.
+- **A folder on any server with rsync over SSH.** Glovebox makes its own key and shows it in setup (and automatically prefers hardware-accelerated AES-GCM on boards with AES instructions).
 - **Any rclone remote:** Google Drive, OneDrive, Dropbox, S3, Backblaze B2, SFTP, WebDAV and more. Set up the remote on a computer with `rclone config` and paste its `rclone.conf` in setup. Since a cloud drive answers from anywhere, rclone also needs a *home check address*, such as your router, that only answers at home.
 
-Backups run at about 2.5–3.5 MB/s over the Pi Zero 2 W's Wi-Fi. Sentry and saved events (a few hundred MB each) take a minute or two. An hour of HW4 driving footage is 15–20 GB, which is why backing up all driving footage is optional.
+On a Pi Zero 2 W, backups run at about 2.5–3.5 MB/s over 2.4 GHz Wi-Fi (a minute or two per Sentry/saved event). On a **Radxa Cubie A7Z** over 5 GHz Wi-Fi 6, transfers run 5–10× faster, making full-drive HW4 backups practical in a fraction of the time.
 
 While the first backup after you arrive home runs, Glovebox keeps the car awake over Bluetooth so it doesn't cut the power halfway, for at most an hour.
 
@@ -230,25 +251,22 @@ While the drive is unlocked, make a new key under Settings → Security and repl
 **Can I turn Glovebox encryption off again?**
 Not yet from the web app. Reflashing the card gives a fresh, unencrypted Glovebox; your backups on the NAS aren't affected.
 
-**Can I use a different Raspberry Pi, or another board?**
-Possibly, with the installer instead of the image; see [Other boards](#other-boards-or-an-existing-raspberry-pi-os).
+**Can I use a different board besides the Pi Zero 2 W?**
+Yes — the **Radxa Cubie A7Z** is directly supported with Wi-Fi 6, Bluetooth 5.4, and hardware AES acceleration (see [docs/cubie-a7z.md](docs/cubie-a7z.md)). Other Debian-based boards with a USB-OTG peripheral port and Wi-Fi can also use the one-line [installer](#installing-on-an-existing-debian--raspberry-pi-os-system). Note that Raspberry Pi 4 and 5 draw more current than many car USB ports provide, and Pi 1/2/3B cannot act as a USB drive.
 
 ## Development
 
-Glovebox is a single Go service (`cmd/glovebox`) on a minimal 64-bit Raspberry Pi OS image. [docs/architecture.md](docs/architecture.md) describes the design, and [docs/how-it-works.md](docs/how-it-works.md) the behaviour and the API.
+Glovebox is a single Go service (`cmd/glovebox`) running on a minimal 64-bit Debian Trixie image. [docs/architecture.md](docs/architecture.md) describes the design, and [docs/how-it-works.md](docs/how-it-works.md) the behaviour and the API.
 
-- `go test ./...` runs anywhere; the hardware parts (loop devices, mounts, the USB gadget, NetworkManager, Bluetooth, cryptsetup) sit behind small interfaces with fakes. `internal/crypt` and `internal/provision` also have integration tests that run on a Pi as root (`go test -c -tags integration`).
+- `go test ./...` runs anywhere; the hardware parts (loop devices, mounts, the USB gadget, NetworkManager, Bluetooth, cryptsetup) sit behind small interfaces with fakes. `internal/crypt` and `internal/provision` also have integration tests that run on a board as root (`go test -c -tags integration`).
 - `node --test scripts/web-ui.test.mjs scripts/player.test.mjs` tests the web app: update notifications, offline recovery, request throttling and recorded telemetry selection.
-- `go run ./tools/uidemo` serves the web app with generated sample footage, for working on the UI without a Pi (needs ffmpeg). `-firstrun` starts it as a Pi on its setup network, `-extras` adds extra drives.
-- `scripts/deploy.ps1 -Target user@host` cross-compiles for linux/arm64 and installs the service on a Pi over SSH.
+- `go run ./tools/uidemo` serves the web app with generated sample footage, for working on the UI without hardware (needs ffmpeg). `-firstrun` starts it on its setup network, `-extras` adds extra drives.
+- `scripts/deploy.ps1 -Target user@host` cross-compiles for `linux/arm64` and installs the service over SSH (pass `-Arm64 v8.2` for Cubie A7Z).
 
-### Building the image
+### Building images
 
-The image is Raspberry Pi OS (Debian 13 "trixie", 64-bit) cut down to what Glovebox needs, with Glovebox and Tesla's `tesla-control` compiled in. See [pi-gen-sources/Readme.md](pi-gen-sources/Readme.md).
-
-- **Releases:** bump `VERSION` and push to the `release` branch. CI builds the image, the programs and `install.sh`, measures the image, and publishes release `v<VERSION>` with checksums.
-- **Test builds:** run **Build image** by hand in GitHub Actions for a pre-release.
-- **Locally:** run `pi-gen-sources/build-image.sh` on Debian/Ubuntu or WSL2.
+- **Raspberry Pi Zero 2 W:** built from Raspberry Pi OS (Debian 13 "trixie", 64-bit) via `pi-gen`. See [pi-gen-sources/Readme.md](pi-gen-sources/Readme.md). Push to `release` (after bumping `VERSION`) or run **Build image** in GitHub Actions, or run `pi-gen-sources/build-image.sh` locally on Debian/Ubuntu/WSL2.
+- **Radxa Cubie A7Z:** built from Radxa's official `radxa-a733` Debian 13 CLI release with `GOARM64=v8.2` binaries and Cubie A7Z tuning. Run **Build Cubie A7Z image** in GitHub Actions, or run [radxa-a733-sources/build-image.sh](radxa-a733-sources/build-image.sh) locally on Debian/Ubuntu/WSL2.
 
 ## Feedback
 

@@ -1,0 +1,92 @@
+name: Build Cubie A7Z image
+
+# Builds a flashable Debian Trixie CLI image for the Radxa Cubie A7Z
+# (Allwinner A733) starting from Radxa's official radxa-a733 release, upgrading
+# Debian + Radxa APT packages in an arm64 chroot, and baking in Glovebox
+# (built with GOARM64=v8.2), tesla-control, and Cubie A7Z tuning.
+#
+# Kept separate from build-image.yml so Raspberry Pi releases stay untouched.
+# Run manually via Actions > Build Cubie A7Z image.
+
+on:
+  workflow_dispatch:
+    inputs:
+      radxa_release:
+        description: radxa-build/radxa-a733 release tag, or "latest"
+        default: latest
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-cubie-a7z-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      RADXA_RELEASE: ${{ inputs.radxa_release || 'latest' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Pick the version
+        run: |
+          version="cubie-a7z-$(date -u +%Y%m%d-%H%M)-${GITHUB_SHA::7}"
+          echo "GLOVEBOX_VERSION=$version" >> "$GITHUB_ENV"
+          echo "WORKDIR=$RUNNER_TEMP/cubie-build" >> "$GITHUB_ENV"
+          echo "Building $version"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-user-static binfmt-support parted gdisk e2fsprogs xz-utils jq
+
+      - name: Build Cubie A7Z image
+        run: bash radxa-a733-sources/build-image.sh
+
+      - name: Collect release files
+        run: |
+          out="$RUNNER_TEMP/release"
+          mkdir -p "$out"
+          cp "$WORKDIR/deploy/glovebox-$GLOVEBOX_VERSION-cubie-a7z.img.xz" "$out/"
+          cp "$WORKDIR/glovebox" "$out/glovebox-linux-arm64-v8.2"
+          cp "$WORKDIR/tesla-control" "$out/tesla-control-linux-arm64-v8.2"
+          (cd "$out" && sha256sum -- * > SHA256SUMS)
+          ls -lh "$out"
+
+      - name: Publish pre-release
+        run: |
+          out="$RUNNER_TEMP/release"
+          radxa_tag=$(cat "$WORKDIR/radxa-release.txt")
+          radxa_img=$(cat "$WORKDIR/radxa-image.txt")
+          img_file="glovebox-$GLOVEBOX_VERSION-cubie-a7z.img.xz"
+          size_mb=$(( ($(stat -c %s "$out/$img_file") + 500000) / 1000000 ))
+          cat << EOF > "$RUNNER_TEMP/notes.md"
+          ## Radxa Cubie A7Z (Allwinner A733) Flashable Image
+
+          - **Image:** \`$img_file\` (${size_mb} MB compressed)
+          - **Base:** \`radxa-build/radxa-a733\` \`$radxa_tag\` (\`$radxa_img\`), upgraded to latest Debian Trixie + Radxa APT packages
+          - **Binaries:** compiled with \`GOARM64=v8.2\` (ARMv8.2 LSE atomics + hardware AES/SHA)
+          - **Pre-configured:** \`max_power_ma = 500\`, SMB 3.1.1 (\`parallel = 8\`), Wi-Fi powersave off, volatile \`journald\`, TCP BBR, zram swap, and unexpanded rootfs so Glovebox creates a dedicated XFS \`/backingfiles\` partition on first boot.
+
+          ### Flash & Boot
+          1. Flash \`$img_file\` to a microSD card using Raspberry Pi Imager (Use custom) or balenaEtcher.
+          2. Boot the Cubie A7Z and connect via its **Glovebox-XXXX** Wi-Fi setup network (or SSH as \`radxa\` if on Ethernet/Wi-Fi).
+          3. If \`ls /sys/class/udc/\` is empty, enable the USB OTG peripheral overlay via \`sudo rsetup\` and reboot.
+
+          <sub>Built from ${GITHUB_SHA::7}. Check downloads against SHA256SUMS.</sub>
+          EOF
+          gh release create "$GLOVEBOX_VERSION" --prerelease --target "$GITHUB_SHA" \
+            --title "Glovebox $GLOVEBOX_VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
+            "$out"/*

@@ -93,6 +93,33 @@ func (f *FS) valid(c uint32) bool { return c >= 2 && c-2 < f.count }
 
 func (f *FS) clusterOff(c uint32) int64 { return f.heapOff + int64(c-2)*f.cluster }
 
+// fatReader buffers 4 KiB pages of the FAT during a single chain walk so
+// following a multi-cluster file doesn't issue a ReadAt syscall per cluster.
+type fatReader struct {
+	r       io.ReaderAt
+	fatOff  int64
+	page    [4096]byte
+	pageIdx int64
+	pageLen int
+}
+
+func (fr *fatReader) next(c uint32) (uint32, error) {
+	byteOff := int64(c) * 4
+	pageIdx := byteOff / int64(len(fr.page))
+	inPage := int(byteOff % int64(len(fr.page)))
+	if pageIdx != fr.pageIdx || inPage+4 > fr.pageLen {
+		n, err := fr.r.ReadAt(fr.page[:], fr.fatOff+pageIdx*int64(len(fr.page)))
+		if err != nil && (!errors.Is(err, io.EOF) || inPage+4 > n) {
+			fr.pageIdx = -1
+			fr.pageLen = 0
+			return 0, err
+		}
+		fr.pageIdx = pageIdx
+		fr.pageLen = n
+	}
+	return binary.LittleEndian.Uint32(fr.page[inPage:]), nil
+}
+
 // runs returns the extents holding n bytes of data starting at first.
 func (f *FS) runs(first uint32, contiguous bool, n int64) ([]Extent, error) {
 	if n == 0 {
@@ -110,7 +137,7 @@ func (f *FS) runs(first uint32, contiguous bool, n int64) ([]Extent, error) {
 	}
 	var out []Extent
 	c := first
-	var buf [4]byte
+	fr := fatReader{r: f.r, fatOff: f.fatOff, pageIdx: -1}
 	for i := int64(0); i < clusters; i++ {
 		if !f.valid(c) {
 			return nil, fmt.Errorf("broken cluster chain at %d", c)
@@ -121,10 +148,12 @@ func (f *FS) runs(first uint32, contiguous bool, n int64) ([]Extent, error) {
 		} else {
 			out = append(out, Extent{off, f.cluster})
 		}
-		if _, err := f.r.ReadAt(buf[:], f.fatOff+int64(c)*4); err != nil {
-			return nil, err
+		if i+1 < clusters {
+			var err error
+			if c, err = fr.next(c); err != nil {
+				return nil, err
+			}
 		}
-		c = binary.LittleEndian.Uint32(buf[:])
 	}
 	return out, nil
 }
@@ -143,13 +172,13 @@ func (f *FS) read(ext []Extent) ([]byte, error) {
 	if n > 64<<20 {
 		return nil, errors.New("directory too large")
 	}
-	buf := make([]byte, 0, n)
+	buf := make([]byte, n)
+	var pos int64
 	for _, x := range ext {
-		b := make([]byte, x.Len)
-		if _, err := f.r.ReadAt(b, x.Off); err != nil {
+		if _, err := f.r.ReadAt(buf[pos:pos+x.Len], x.Off); err != nil {
 			return nil, err
 		}
-		buf = append(buf, b...)
+		pos += x.Len
 	}
 	return buf, nil
 }
@@ -193,7 +222,7 @@ func (f *FS) ReadDir(p string) ([]Entry, error) {
 func (f *FS) chain(first uint32) ([]Extent, error) {
 	var out []Extent
 	c := first
-	var buf [4]byte
+	fr := fatReader{r: f.r, fatOff: f.fatOff, pageIdx: -1}
 	for i := uint32(0); f.valid(c); i++ {
 		if i > f.count {
 			return nil, errors.New("cluster chain loops")
@@ -204,10 +233,10 @@ func (f *FS) chain(first uint32) ([]Extent, error) {
 		} else {
 			out = append(out, Extent{off, f.cluster})
 		}
-		if _, err := f.r.ReadAt(buf[:], f.fatOff+int64(c)*4); err != nil {
+		var err error
+		if c, err = fr.next(c); err != nil {
 			return nil, err
 		}
-		c = binary.LittleEndian.Uint32(buf[:])
 	}
 	return out, nil
 }
@@ -246,7 +275,8 @@ func (f *FS) entries(ext []Extent) ([]Entry, error) {
 			first:      binary.LittleEndian.Uint32(st[20:]),
 			Size:       int64(binary.LittleEndian.Uint64(st[24:])),
 		}
-		var name []uint16
+		var nameBuf [256]uint16
+		name := nameBuf[:0]
 		for k := 2; k <= sec && len(name) < nameLen; k++ {
 			ne := data[i+32*k : i+32*(k+1)]
 			if ne[0] != typeName {

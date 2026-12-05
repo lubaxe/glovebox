@@ -1,0 +1,13 @@
+# Glovebox configuration for Radxa Cubie A7Z (Allwinner A733).
+# Change settings anytime on the web app's Settings page (or Guided setup).
+# Full reference: deploy/glovebox.toml in the Glovebox repository.
+
+[drive]
+# Declare up to 500 mA on the Cubie A7Z's USB 2.0 Type-C OTG port.
+max_power_ma = 500
+
+[archive.smb]
+# Empty negotiates SMB 3.1.1 — fast on Cubie A7Z thanks to ARMv8.2 AES/SHA.
+version = ""
+# Saturate 5 GHz Wi-Fi 6.
+parallel = 8

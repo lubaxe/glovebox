@@ -24,6 +24,15 @@ const maxSamples = 1 << 20
 // decode time (the time the viewer plays the full clip by), and the index
 // comes first; like File, the original isn't changed.
 func Keyframes(r io.ReaderAt, size int64) (*File, error) {
+	l, err := NewKeyframesLayout(r, size)
+	if err != nil {
+		return nil, err
+	}
+	return l.Open(r), nil
+}
+
+// NewKeyframesLayout builds a reusable Layout for keyframes-only playback.
+func NewKeyframesLayout(r io.ReaderAt, size int64) (*Layout, error) {
 	if !isMP4(r, size) {
 		return nil, ErrNoKeyframes
 	}
@@ -90,13 +99,14 @@ func Keyframes(r io.ReaderAt, size int64) (*File, error) {
 	}
 	newMoov = build(header) // the same size: offsets are fixed width
 	head := bytes.Join([][]byte{ftyp, newMoov, newBoxHeader("mdat", 8+data)}, nil)
-	segs := []segment{{at: 0, n: int64(len(head)), data: head}}
+	segs := make([]segment, 0, 1+len(keys))
+	segs = append(segs, segment{at: 0, n: int64(len(head)), data: head})
 	at := int64(len(head))
 	for _, k := range keys {
 		segs = append(segs, segment{at: at, n: k.size, src: k.offset})
 		at += k.size
 	}
-	return &File{r: r, size: at, segs: segs}, nil
+	return &Layout{size: at, segs: segs}, nil
 }
 
 type keyframe struct {

@@ -63,12 +63,15 @@ type Result struct {
 
 // Status is what the API reports.
 type Status struct {
-	Target   string `json:"target"`
-	State    string `json:"state"`
-	Current  string `json:"current,omitempty"`
-	Done     int    `json:"done"`
-	Total    int    `json:"total"`
-	Archived int    `json:"archived_files"`
+	Target     string `json:"target"`
+	State      string `json:"state"`
+	Current    string `json:"current,omitempty"`
+	Done       int    `json:"done"`
+	Total      int    `json:"total"`
+	BytesDone  int64  `json:"bytes_done,omitempty"`
+	BytesTotal int64  `json:"bytes_total,omitempty"`
+	SpeedBPS   int64  `json:"speed_bps,omitempty"`
+	Archived   int    `json:"archived_files"`
 	// CatchingUp is set during the first run after the car gets home, which
 	// uploads what it recorded while away. Later runs only pick up what it
 	// recorded while parked, which isn't worth keeping it awake for: an
@@ -314,9 +317,14 @@ func (a *Archiver) run(ctx context.Context) (res Result) {
 		return
 	}
 
+	var totalBytes int64
+	for _, it := range todo {
+		totalBytes += it.size
+	}
+
 	a.setState(Archiving)
-	a.setProgress("", 0, len(todo))
-	a.Log.Info("archiving", "files", len(todo), "target", a.Target)
+	a.setProgress("", 0, len(todo), 0, totalBytes, 0)
+	a.Log.Info("archiving", "files", len(todo), "mb", totalBytes>>20, "target", a.Target)
 	sess, err := a.Target.Connect(ctx)
 	if err != nil {
 		res.Err = err.Error()
@@ -328,13 +336,38 @@ func (a *Archiver) run(ctx context.Context) (res Result) {
 	a.removePartials(ctx, sess)
 
 	events := map[string]bool{}
+	transferStart := time.Now()
+	_, usesTemp := sess.(TempUploader)
+	stateDirty := false
+	saveState := func() {
+		if !stateDirty {
+			return
+		}
+		if serr := a.State.Save(); serr != nil {
+			a.Log.Error("saving archive state", "err", serr)
+			return
+		}
+		stateDirty = false
+	}
+	defer saveState()
+	lastSave := time.Now()
 	for i, it := range todo {
-		a.setProgress(it.remote, i, len(todo))
+		var speed int64
+		if elapsed := time.Since(transferStart).Seconds(); elapsed >= 0.5 && res.Bytes > 0 {
+			speed = int64(float64(res.Bytes) / elapsed)
+		}
+		a.setProgress(it.remote, i, len(todo), res.Bytes, totalBytes, speed)
 		size, err := a.upload(ctx, sess, it)
 		if err == nil {
 			a.State.Mark(it.path, size)
-			if serr := a.State.Save(); serr != nil {
-				a.Log.Error("saving archive state", "err", serr)
+			stateDirty = true
+			// For TempUploader sessions (SMB, NFS), the next iteration's
+			// AddPartial saves both this Mark and the next partial in one
+			// atomic write, avoiding two back-to-back fsyncs per file.
+			// For other sessions, flush at least every 5s and on loop exit.
+			if !usesTemp && time.Since(lastSave) >= 5*time.Second {
+				saveState()
+				lastSave = time.Now()
 			}
 			res.Uploaded++
 			res.Bytes += size
@@ -353,6 +386,7 @@ func (a *Archiver) run(ctx context.Context) (res Result) {
 			break
 		}
 	}
+	saveState()
 	a.Log.Info("archiving finished", "uploaded", res.Uploaded, "failed", res.Failed, "pending", res.Pending,
 		"mb", res.Bytes>>20, "seconds", int(time.Since(res.Started).Seconds()))
 	return res
@@ -493,13 +527,15 @@ func (a *Archiver) setState(s string) {
 	a.status.State = s
 	if s != Archiving {
 		a.status.Done, a.status.Total = 0, 0
+		a.status.BytesDone, a.status.BytesTotal, a.status.SpeedBPS = 0, 0, 0
 	}
 }
 
-func (a *Archiver) setProgress(current string, done, total int) {
+func (a *Archiver) setProgress(current string, done, total int, bytesDone, bytesTotal, speedBPS int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.status.Current, a.status.Done, a.status.Total = current, done, total
+	a.status.BytesDone, a.status.BytesTotal, a.status.SpeedBPS = bytesDone, bytesTotal, speedBPS
 }
 
 // isConnErr reports whether err means the connection is gone, as opposed

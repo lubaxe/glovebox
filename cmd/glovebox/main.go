@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -67,6 +68,7 @@ func run() error {
 	if *prepare {
 		return prepareUpdate()
 	}
+	tuneMemoryLimit()
 
 	// Apply the boot partition's glovebox.toml (first boot, or a new one the
 	// user dropped on the card) before reading the config.
@@ -397,14 +399,14 @@ func newDrive(cfg config.Config, log *slog.Logger, state *archive.State, g drive
 // clipMotion reads from the gear and speed the car records in a clip whether
 // it moved.
 func clipMotion(ctx context.Context, r io.ReaderAt, size int64) (store.Motion, error) {
-	res, err := telemetry.Extract(ctx, r, size)
-	if err != nil || len(res.Samples) == 0 {
+	hasTelemetry, moved, err := telemetry.Match(ctx, r, size, func(s telemetry.Sample) bool {
+		return s.Gear != gearPark || s.Speed > 0.3
+	})
+	if err != nil || !hasTelemetry {
 		return store.NoTelemetry, err
 	}
-	for _, s := range res.Samples {
-		if s.Gear != gearPark || s.Speed > 0.3 {
-			return store.Moving, nil
-		}
+	if moved {
+		return store.Moving, nil
 	}
 	return store.Parked, nil
 }
@@ -577,3 +579,22 @@ func (z sizing) Resize(ctx context.Context, size int64) error {
 }
 
 func (z sizing) CancelResize() error { return z.d.CancelRecreate() }
+
+// tuneMemoryLimit sets Go's soft memory limit to a quarter of system RAM
+// (clamped to 128–512 MiB) unless GOMEMLIMIT is already configured. That keeps
+// a 512 MB Pi Zero 2 W at 128 MiB while giving 1 GB+ boards (e.g. Cubie A7Z)
+// more headroom for parallel Wi-Fi 6 uploads and MP4 layout caching.
+func tuneMemoryLimit() {
+	if os.Getenv("GOMEMLIMIT") != "" {
+		return
+	}
+	const (
+		minLimit = 128 << 20
+		maxLimit = 512 << 20
+	)
+	limit := int64(minLimit)
+	if info, err := sysinfo.NewReader().Read(); err == nil && info.MemTotal > 0 {
+		limit = min(max(int64(info.MemTotal/4), minLimit), maxLimit)
+	}
+	debug.SetMemoryLimit(limit)
+}

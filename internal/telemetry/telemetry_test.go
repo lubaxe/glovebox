@@ -178,3 +178,32 @@ func TestEditListTiming(t *testing.T) {
 		t.Fatal("nonlinear playback rate accepted")
 	}
 }
+
+func TestMatch(t *testing.T) {
+	data := movie(false)
+	// First sample has Gear=1, Speed=0 -> matches immediately on frame 0
+	calls := 0
+	has, matched, err := Match(context.Background(), bytes.NewReader(data), int64(len(data)), func(s Sample) bool {
+		calls++
+		return s.Gear != 0
+	})
+	if err != nil || !has || !matched || calls != 1 {
+		t.Fatalf("early match: has=%v matched=%v calls=%d err=%v", has, matched, calls, err)
+	}
+	// Match only on frame 2 (speed 20): stride hits 0, then pass 2 hits 1 and 2
+	calls = 0
+	has, matched, err = Match(context.Background(), bytes.NewReader(data), int64(len(data)), func(s Sample) bool {
+		calls++
+		return s.Speed > 15
+	})
+	if err != nil || !has || !matched || calls != 3 {
+		t.Fatalf("late match: has=%v matched=%v calls=%d err=%v", has, matched, calls, err)
+	}
+	// Never matches
+	has, matched, err = Match(context.Background(), bytes.NewReader(data), int64(len(data)), func(s Sample) bool {
+		return s.Speed > 100
+	})
+	if err != nil || !has || matched {
+		t.Fatalf("no match: has=%v matched=%v err=%v", has, matched, err)
+	}
+}

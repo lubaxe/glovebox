@@ -91,6 +91,15 @@ case "$model" in
   *"Raspberry Pi"*)
     warn "board: $model is not one Glovebox knows; trying anyway"
     device_mode=dwc2 ;;
+  *"Cubie A7Z"*)
+    udcs=(/sys/class/udc/*)
+    if [ -e "${udcs[0]}" ]
+    then
+      good "board: $model (USB 2.0 Type-C OTG: ${udcs[0]##*/})"
+      device_mode=own
+    else
+      bad "board: $model has no USB device controller yet (enable USB OTG/peripheral mode via rsetup or your device tree, then reboot)"
+    fi ;;
   *)
     udcs=(/sys/class/udc/*)
     if [ -e "${udcs[0]}" ]
@@ -129,11 +138,17 @@ do
   fi
 done
 
+wifis=(/sys/class/net/*/wireless)
 if [ -d /sys/class/net/wlan0 ]
 then
   good "Wi-Fi: wlan0"
+elif [ -e "${wifis[0]}" ]
+then
+  wifi_iface=${wifis[0]#/sys/class/net/}
+  wifi_iface=${wifi_iface%/wireless}
+  good "Wi-Fi: $wifi_iface"
 else
-  warn "no Wi-Fi (wlan0): Glovebox backs up over Wi-Fi when the car is home"
+  warn "no Wi-Fi interface found: Glovebox backs up over Wi-Fi when the car is home"
 fi
 if systemctl is-active -q NetworkManager 2> /dev/null
 then
@@ -255,6 +270,18 @@ install -m 644 "$tmp/glovebox.service" /etc/systemd/system/glovebox.service
 install -d /usr/share/doc/glovebox
 install -m 644 "$tmp/LICENSE" "$tmp/THIRD-PARTY-NOTICES.md" /usr/share/doc/glovebox/
 install -d -m 700 /etc/glovebox
+if [ -d /etc/NetworkManager ] && [ ! -f /etc/NetworkManager/conf.d/50-glovebox-wifi-powersave.conf ]
+then
+  # Wi-Fi power saving adds latency spikes and slows NAS backups.
+  install -d /etc/NetworkManager/conf.d
+  printf '[connection]\nwifi.powersave = 2\n' > /etc/NetworkManager/conf.d/50-glovebox-wifi-powersave.conf
+fi
+if [ ! -f /etc/systemd/journald.conf.d/50-glovebox.conf ]
+then
+  # Keep system logs in RAM so constant writes don't wear out the SD card.
+  install -d /etc/systemd/journald.conf.d
+  printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=20M\n' > /etc/systemd/journald.conf.d/50-glovebox.conf
+fi
 if [ "$device_mode" != own ] && [ "$boot" = /boot/firmware ] && [ ! -f "$boot/glovebox.toml" ] && [ ! -f /etc/glovebox/glovebox.toml ]
 then
   # the optional settings file, where Glovebox looks for it

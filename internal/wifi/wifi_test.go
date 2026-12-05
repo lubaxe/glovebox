@@ -319,3 +319,44 @@ func TestResetPropagatesRemovalFailure(t *testing.T) {
 		t.Fatal("reset marker removal failure must be returned")
 	}
 }
+
+func TestDetectNonDefaultInterface(t *testing.T) {
+	root := t.TempDir()
+	// ap0 should be ignored; wlp1s0 should be detected.
+	if err := os.MkdirAll(filepath.Join(root, "sys", "class", "net", APInterface, "wireless"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "sys", "class", "net", "wlp1s0", "wireless"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sys", "class", "net", "wlp1s0", "address"), []byte("aa:bb:cc:dd:ee:ff\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := DetectInterface(root); got != "wlp1s0" {
+		t.Fatalf("DetectInterface = %q, want wlp1s0", got)
+	}
+
+	r := &system.FakeRunner{Handler: func(cmd string) ([]byte, error) {
+		if strings.Contains(cmd, "device show wlp1s0") {
+			return []byte("GENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:glovebox-wifi\nIP4.ADDRESS[1]:192.168.1.77/24\n"), nil
+		}
+		return nil, nil
+	}}
+	m := New(r, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m.Root = root
+
+	if got := m.apSSID(); got != "Glovebox-EEFF" {
+		t.Errorf("apSSID = %q, want Glovebox-EEFF", got)
+	}
+	res := m.Join(context.Background(), "Garage6", "correct horse", "")
+	if !res.OK || res.Address != "192.168.1.77" {
+		t.Fatalf("Join = %+v", res)
+	}
+	conn, err := os.ReadFile(m.connectionFile(ClientConnection))
+	if err != nil || !strings.Contains(string(conn), "interface-name=wlp1s0\n") {
+		t.Errorf("connection = %q, %v", conn, err)
+	}
+	if !strings.Contains(strings.Join(r.Commands(), "\n"), "nmcli --wait 45 connection up glovebox-wifi ifname wlp1s0") {
+		t.Errorf("commands: %v", r.Commands())
+	}
+}

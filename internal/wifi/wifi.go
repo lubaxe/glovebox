@@ -90,14 +90,41 @@ func Escape(s string) string {
 	return s
 }
 
+// DetectInterface returns the Wi-Fi client interface under root: ClientInterface
+// ("wlan0") if present, otherwise the first wireless interface under
+// /sys/class/net/*/wireless (excluding APInterface), falling back to ClientInterface.
+func DetectInterface(root string) string {
+	if _, err := os.Stat(filepath.Join(root, "sys", "class", "net", ClientInterface)); err == nil {
+		return ClientInterface
+	}
+	matches, _ := filepath.Glob(filepath.Join(root, "sys", "class", "net", "*", "wireless"))
+	for _, match := range matches {
+		name := filepath.Base(filepath.Dir(match))
+		if name != "" && name != APInterface {
+			return name
+		}
+	}
+	return ClientInterface
+}
+
+func (m *Manager) clientInterface() string { return DetectInterface(m.Root) }
+
 // ClientKeyfile is the NetworkManager connection for a WPA2 network, or an
-// open one when password is empty.
+// open one when password is empty, bound to ClientInterface.
 func ClientKeyfile(ssid, password string) string {
+	return ClientKeyfileFor(ClientInterface, ssid, password)
+}
+
+// ClientKeyfileFor is ClientKeyfile bound to a specific Wi-Fi interface.
+func ClientKeyfileFor(iface, ssid, password string) string {
+	if iface == "" {
+		iface = ClientInterface
+	}
 	lines := []string{
 		"[connection]",
 		"id=" + ClientConnection,
 		"type=wifi",
-		"interface-name=" + ClientInterface,
+		"interface-name=" + iface,
 		"autoconnect=true",
 		"",
 		"[wifi]",
@@ -146,11 +173,16 @@ func (m *Manager) connectionFile(name string) string {
 
 // WriteClient stores the home network's connection, readable only by root.
 func WriteClient(connFile, ssid, password string) error {
+	return WriteClientFor(connFile, ClientInterface, ssid, password)
+}
+
+// WriteClientFor stores the home network's connection bound to iface, readable only by root.
+func WriteClientFor(connFile, iface, ssid, password string) error {
 	if err := os.MkdirAll(filepath.Dir(connFile), 0o755); err != nil {
 		return err
 	}
 	tmp := connFile + ".tmp"
-	if err := os.WriteFile(tmp, []byte(ClientKeyfile(ssid, password)), 0o600); err != nil {
+	if err := os.WriteFile(tmp, []byte(ClientKeyfileFor(iface, ssid, password)), 0o600); err != nil {
 		return err
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
@@ -168,7 +200,7 @@ type Network struct {
 
 // Scan lists the networks in range, strongest first, each name once.
 func (m *Manager) Scan(ctx context.Context) ([]Network, error) {
-	out, err := m.Runner.Run(ctx, "nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", ClientInterface, "--rescan", "yes")
+	out, err := m.Runner.Run(ctx, "nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", m.clientInterface(), "--rescan", "yes")
 	if err != nil {
 		return nil, err
 	}
@@ -265,10 +297,10 @@ func (m *Manager) Status(ctx context.Context) Status {
 	return st
 }
 
-// client reports whether wlan0 is connected, to which network and with
-// which address.
+// client reports whether the Wi-Fi client interface is connected, to which
+// network and with which address.
 func (m *Manager) client(ctx context.Context) (connected bool, ssid, addr string) {
-	out, err := m.Runner.Run(ctx, "nmcli", "-t", "-f", "GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS", "device", "show", ClientInterface)
+	out, err := m.Runner.Run(ctx, "nmcli", "-t", "-f", "GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS", "device", "show", m.clientInterface())
 	if err != nil {
 		return false, "", ""
 	}
@@ -323,13 +355,14 @@ func (m *Manager) Join(ctx context.Context, ssid, password, country string) (res
 			return fail(err)
 		}
 	}
-	if err := WriteClient(m.connectionFile(ClientConnection), ssid, password); err != nil {
+	iface := m.clientInterface()
+	if err := WriteClientFor(m.connectionFile(ClientConnection), iface, ssid, password); err != nil {
 		return fail(err)
 	}
 	_, _ = m.Runner.Run(ctx, "nmcli", "connection", "reload")
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	if out, err := m.Runner.Run(ctx, "nmcli", "--wait", "45", "connection", "up", ClientConnection, "ifname", ClientInterface); err != nil {
+	if out, err := m.Runner.Run(ctx, "nmcli", "--wait", "45", "connection", "up", ClientConnection, "ifname", iface); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if strings.Contains(msg, "Secrets were required") || strings.Contains(msg, "802-1x") {
 			msg = "the password was wrong"
@@ -405,8 +438,9 @@ func (m *Manager) wantAP() bool {
 
 // Run keeps the setup network on or off as needed until ctx is done.
 func (m *Manager) Run(ctx context.Context) {
-	if _, err := os.Stat(m.path("/sys/class/net/" + ClientInterface)); err != nil {
-		m.Log.Info("no Wi-Fi; no setup network", "interface", ClientInterface)
+	iface := m.clientInterface()
+	if _, err := os.Stat(m.path("/sys/class/net/" + iface)); err != nil {
+		m.Log.Info("no Wi-Fi; no setup network", "interface", iface)
 		return
 	}
 	if err := m.reset(ctx); err != nil {
@@ -446,7 +480,7 @@ func (m *Manager) Run(ctx context.Context) {
 // apSSID is "Glovebox-" and the end of the Wi-Fi chip's address, so two
 // Pis nearby differ.
 func (m *Manager) apSSID() string {
-	b, err := os.ReadFile(m.path("/sys/class/net/" + ClientInterface + "/address"))
+	b, err := os.ReadFile(m.path("/sys/class/net/" + m.clientInterface() + "/address"))
 	mac := strings.ReplaceAll(strings.TrimSpace(string(b)), ":", "")
 	if err != nil || len(mac) < 4 {
 		return "Glovebox-setup"
@@ -455,13 +489,14 @@ func (m *Manager) apSSID() string {
 }
 
 func (m *Manager) startAP(ctx context.Context) error {
+	iface := m.clientInterface()
 	if _, err := os.Stat(m.path("/sys/class/net/" + APInterface)); errors.Is(err, fs.ErrNotExist) {
-		if _, err := m.Runner.Run(ctx, "iw", "dev", ClientInterface, "interface", "add", APInterface, "type", "__ap"); err != nil {
+		if _, err := m.Runner.Run(ctx, "iw", "dev", iface, "interface", "add", APInterface, "type", "__ap"); err != nil {
 			return fmt.Errorf("adding %s: %w", APInterface, err)
 		}
 	}
 	// both interfaces share the radio; don't let it doze while one is idle
-	_, _ = m.Runner.Run(ctx, "iw", "dev", ClientInterface, "set", "power_save", "off")
+	_, _ = m.Runner.Run(ctx, "iw", "dev", iface, "set", "power_save", "off")
 	for name, content := range map[string]string{
 		m.connectionFile(APConnection):                                     apKeyfile(m.apSSID()),
 		m.path("/etc/NetworkManager/dnsmasq-shared.d/glovebox-setup.conf"): captiveDNS,

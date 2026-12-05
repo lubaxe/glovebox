@@ -177,24 +177,31 @@ function empty(iconName, title, text) {
 // ---------- status ----------
 
 const status = { system: null, drive: null, archive: null, car: null, encryption: null };
+let statusPending = false;
 
 // driveLocked: the drive is encrypted and waits for the car or the user's key.
 const driveLocked = () => status.encryption?.encrypted && status.encryption.state === 'waiting';
 
-async function refreshStatus() {
-  const [st, dr, ar, car, enc] = await Promise.allSettled([api('/api/status'), api('/api/drive'), api('/api/archive'), api('/api/car'), api('/api/encryption')]);
-  const wasLocked = driveLocked();
-  status.system = st.status === 'fulfilled' ? st.value : null;
-  status.drive = dr.status === 'fulfilled' ? dr.value : null;
-  status.archive = ar.status === 'fulfilled' ? ar.value : null;
-  status.car = car.status === 'fulfilled' ? car.value : null;
-  status.encryption = enc.status === 'fulfilled' ? enc.value : null;
-  renderChips();
-  renderFoot();
-  if (wasLocked !== driveLocked() && current !== 'settings' && current !== 'car') route();
-  else if (current === 'locked') renderLocked();
-  if (current === 'overview') renderOverviewStats();
-  if (current === 'car' && status.car) renderCarStatus(status.car);
+async function refreshStatus(force = false) {
+  if ((!force && document.hidden) || statusPending) return;
+  statusPending = true;
+  try {
+    const [st, dr, ar, car, enc] = await Promise.allSettled([api('/api/status'), api('/api/drive'), api('/api/archive'), api('/api/car'), api('/api/encryption')]);
+    const wasLocked = driveLocked();
+    status.system = st.status === 'fulfilled' ? st.value : null;
+    status.drive = dr.status === 'fulfilled' ? dr.value : null;
+    status.archive = ar.status === 'fulfilled' ? ar.value : null;
+    status.car = car.status === 'fulfilled' ? car.value : null;
+    status.encryption = enc.status === 'fulfilled' ? enc.value : null;
+    renderChips();
+    renderFoot();
+    if (wasLocked !== driveLocked() && current !== 'settings' && current !== 'car') route();
+    else if (current === 'locked') renderLocked();
+    if (current === 'overview') renderOverviewStats();
+    if (current === 'car' && status.car) renderCarStatus(status.car);
+  } finally {
+    statusPending = false;
+  }
 }
 
 function chip(text, state, title, minor) {
@@ -286,8 +293,20 @@ function renderOverviewStats() {
     let sub = `${a.archived_files.toLocaleString()} files on ${a.target}`;
     let extra = null;
     if (a.state === 'archiving') {
-      extra = meter(a.total ? a.done / a.total : 0, 'warn');
-      sub = a.catching_up ? 'Catching up on the drive · keeping the car awake' : 'Copying new clips';
+      const frac = a.bytes_total ? a.bytes_done / a.bytes_total : (a.total ? a.done / a.total : 0);
+      extra = meter(frac, 'warn');
+      const bits = [];
+      if (a.bytes_total) bits.push(`${gb(a.bytes_done || 0)} / ${gb(a.bytes_total)}`);
+      if (a.speed_bps > 0) {
+        bits.push(`${(a.speed_bps / 2 ** 20).toFixed(1)} MB/s`);
+        const rem = Math.max(0, a.bytes_total - (a.bytes_done || 0));
+        if (rem > 0) {
+          const sec = Math.round(rem / a.speed_bps);
+          bits.push(sec < 60 ? `~${sec} s left` : `~${Math.ceil(sec / 60)} min left`);
+        }
+      }
+      if (a.catching_up) bits.push('keeping car awake');
+      sub = bits.length ? bits.join(' · ') : 'Copying new clips';
     } else if (a.last && !a.last.error && a.last.uploaded) {
       sub = `Last backup ${ago(new Date(a.last.started))}: ${a.last.uploaded} files, ${gb(a.last.bytes)}`;
     }
@@ -342,6 +361,11 @@ function renderOverviewStats() {
   if (s) {
     const bits = [];
     if (s.cpu_temp_c != null) bits.push(`${Math.round(s.cpu_temp_c)} °C`);
+    if (s.mem_total_bytes > 0) {
+      const usedMB = Math.round((s.mem_total_bytes - s.mem_available_bytes) / 2 ** 20);
+      const totalMB = Math.round(s.mem_total_bytes / 2 ** 20);
+      bits.push(`${usedMB}/${totalMB} MB RAM`);
+    }
     if (s.wifi_signal_dbm != null) bits.push(`Wi-Fi ${s.wifi_signal_dbm} dBm`);
     bits.push(`up ${uptime(s.uptime_seconds)}`);
     cards.push(stat(s.cpu_temp_c > 75 ? 'bad' : '', 'chip', 'Glovebox', s.model?.replace(/ Rev .*/, '') || s.hostname, bits.join(' · ')));
@@ -406,6 +430,20 @@ const driveHref = (d) => `#/drive/${encodeURIComponent(d.clips[0].start)}${d.enc
 const driveRange = (d) => `${fmtTime(d.first)} – ${fmtTime(new Date(d.last.getTime() + 60000))}`;
 const clipBytes = (clips) => clips.reduce((n, c) => n + Object.values(c.cameras).reduce((m, f) => m + f.size, 0), 0);
 
+// Lazily loads drive card preview videos only as they scroll near the viewport,
+// using the much smaller keyframes stream first so listing drives doesn't flood
+// the Pi Zero 2 W's Wi-Fi or exhaust mobile browser video decoders.
+const lazyVideoObserver = typeof IntersectionObserver === 'function'
+  ? new IntersectionObserver((entries, obs) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const v = entry.target;
+      obs.unobserve(v);
+      if (v.dataset.src && !v.getAttribute('src')) v.src = v.dataset.src;
+    }
+  }, { rootMargin: '200px' })
+  : null;
+
 function driveCard(d) {
   const mins = `${d.clips.length} min`;
   if (d.encrypted) {
@@ -421,7 +459,22 @@ function driveCard(d) {
   // a frame from the front camera, a little way into the drive
   const mid = d.clips[Math.floor(d.clips.length / 2)];
   const front = mid.cameras.front || Object.values(mid.cameras)[0];
-  const frame = el('video', { muted: true, playsinline: true, preload: 'metadata', src: `${mediaURL(front)}#t=5` });
+  const keySrc = `${keyframesURL(front)}#t=5`;
+  const fullSrc = `${mediaURL(front)}#t=5`;
+  const frame = el('video', {
+    muted: true, playsinline: true, preload: 'metadata',
+    onerror: () => {
+      if (frame.dataset.fallback) return;
+      frame.dataset.fallback = '1';
+      frame.src = fullSrc;
+    },
+  });
+  if (lazyVideoObserver) {
+    frame.dataset.src = keySrc;
+    lazyVideoObserver.observe(frame);
+  } else {
+    frame.src = keySrc;
+  }
   return el('a', { class: 'card', href: driveHref(d) },
     el('div', { class: 'thumb' }, frame,
       el('span', { class: 'play' }, icon('play')),
@@ -1169,15 +1222,28 @@ const player = {
 };
 
 document.addEventListener('keydown', (e) => {
-  if (!player.clips.length || e.target.closest('input, select, textarea, button, a, [contenteditable=true]')) return;
+  if (!player.clips.length || e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, select, textarea, button, a, [contenteditable=true]')) return;
   if (e.key === 'Escape' && !document.fullscreenElement) {
     if (!$('#viewer-details').hidden) { $('#viewer-details').hidden = true; $('#viewer-info').setAttribute('aria-expanded', 'false'); }
     else location.hash = $('#back').getAttribute('href');
     return;
   }
-  if (e.key === ' ') { e.preventDefault(); player.playing ? player.pause() : player.play(); }
-  if (e.key === 'ArrowRight') player.seek(player.position() + 5);
-  if (e.key === 'ArrowLeft') player.seek(player.position() - 5);
+  const key = e.key.toLowerCase();
+  if (e.key === ' ' || key === 'k') { e.preventDefault(); player.playing ? player.pause() : player.play(); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); player.seek(player.position() + (e.shiftKey ? 30 : 5)); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); player.seek(player.position() - (e.shiftKey ? 30 : 5)); }
+  else if (key === 'l') { e.preventDefault(); player.seek(player.position() + 10); }
+  else if (key === 'j') { e.preventDefault(); player.seek(player.position() - 10); }
+  else if (e.key === '[' && player.i > 0) { e.preventDefault(); player.load(player.i - 1, player.playing); }
+  else if (e.key === ']' && player.i + 1 < player.clips.length) { e.preventDefault(); player.load(player.i + 1, player.playing); }
+  else if (key === 'g') { e.preventDefault(); player.focus(player.selectedCamera === 'grid' ? (player.cams.includes('front') ? 'front' : player.cams[0]) : 'grid'); }
+  else if (key === 'f') { e.preventDefault(); $('#viewer-fullscreen')?.click(); }
+  else if (key === 'i') { e.preventDefault(); $('#viewer-info')?.click(); }
+  else if (key === 'u') { e.preventDefault(); $('#hud-unit')?.click(); }
+  else if (e.key >= '1' && e.key <= '6') {
+    const cam = player.cams[Number(e.key) - 1];
+    if (cam) { e.preventDefault(); player.focus(cam); }
+  }
 });
 
 async function showEvent(kind, id, encrypted) {
@@ -2141,13 +2207,13 @@ window.addEventListener('hashchange', route);
 // the encryption status first, so a locked drive shows at once
 api('/api/encryption').then((e) => { status.encryption = e; }).catch(() => {})
   .then(firstRun).then((moved) => { if (!moved) route(); });
-refreshStatus();
-setInterval(refreshStatus, 10000);
+refreshStatus(true);
+setInterval(() => refreshStatus(false), 10000);
 // Ask the existing cached release checker even if Settings is never opened.
 checkForUpdates();
 setInterval(checkForUpdates, 60 * 60 * 1000);
-window.addEventListener('online', checkForUpdates);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdates(); });
+window.addEventListener('online', () => { refreshStatus(true); checkForUpdates(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshStatus(true); checkForUpdates(); } });
 
 // An open tip closes when anything else is tapped, and when the page scrolls.
 document.addEventListener('click', (e) => {

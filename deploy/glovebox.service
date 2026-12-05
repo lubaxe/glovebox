@@ -14,6 +14,9 @@ Conflicts=shutdown.target
 [Service]
 Type=simple
 # Runs as root: it manages the USB gadget, loop devices and mounts.
+# Protect the dashcam service from the kernel OOM killer if another process spikes.
+# (Go's heap limit is auto-tuned from system RAM unless GOMEMLIMIT is set.)
+OOMScoreAdjust=-500
 ExecStart=/usr/local/bin/glovebox -config /etc/glovebox/glovebox.toml
 Restart=on-failure
 # /run/glovebox: mount points (snapshots, NFS) and sockets; kept when the

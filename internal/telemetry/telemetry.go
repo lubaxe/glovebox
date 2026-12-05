@@ -95,28 +95,35 @@ func entries(data []byte, width int) ([]byte, int, error) {
 	return data[8:], n, nil
 }
 
-// Extract uses decode timestamps, matching Glovebox's playback view, which
-// removes Tesla's problematic composition offsets through package mp4fix.
-// Original recordings are never modified. Fragmented MP4 is not guessed at.
-func Extract(ctx context.Context, r io.ReaderAt, size int64) (Result, error) {
-	result := Result{Samples: []Sample{}}
+type trackIndex struct {
+	found          bool
+	nalWidth       int
+	duration       float64
+	timelineOffset float64
+	starts         []float64
+	offsets        []int64
+	sizes          []uint32
+}
+
+func parseVideoTrack(ctx context.Context, r io.ReaderAt, size int64) (trackIndex, error) {
+	var idx trackIndex
 	var moov []byte
 	for off := int64(0); off < size; {
 		if err := ctx.Err(); err != nil {
-			return result, err
+			return idx, err
 		}
 		var hdr [16]byte
 		if size-off < 8 {
-			return result, errFormat
+			return idx, errFormat
 		}
 		if _, err := r.ReadAt(hdr[:8], off); err != nil {
-			return result, err
+			return idx, err
 		}
 		length := uint64(binary.BigEndian.Uint32(hdr[:]))
 		header := int64(8)
 		if length == 1 {
 			if _, err := r.ReadAt(hdr[8:], off+8); err != nil {
-				return result, err
+				return idx, err
 			}
 			length = binary.BigEndian.Uint64(hdr[8:])
 			header = 16
@@ -125,15 +132,15 @@ func Extract(ctx context.Context, r io.ReaderAt, size int64) (Result, error) {
 			length = uint64(size - off)
 		}
 		if length < uint64(header) || length > uint64(size-off) {
-			return result, errFormat
+			return idx, errFormat
 		}
 		if string(hdr[4:8]) == "moov" {
 			if length > 32<<20 {
-				return result, errFormat
+				return idx, errFormat
 			}
 			moov = make([]byte, int64(length)-header)
 			if _, err := r.ReadAt(moov, off+header); err != nil {
-				return result, err
+				return idx, err
 			}
 			break
 		}
@@ -141,7 +148,7 @@ func Extract(ctx context.Context, r io.ReaderAt, size int64) (Result, error) {
 	}
 	tracks, err := boxes(moov)
 	if err != nil || len(moov) == 0 {
-		return result, errFormat
+		return idx, errFormat
 	}
 	for _, track := range tracks {
 		if track.kind != "trak" {
@@ -159,7 +166,7 @@ func Extract(ctx context.Context, r io.ReaderAt, size int64) (Result, error) {
 		}
 		descriptions, err := boxes(desc[8:])
 		if err != nil {
-			return result, err
+			return idx, err
 		}
 		var nalWidth int
 		for _, d := range descriptions {
@@ -180,20 +187,20 @@ func Extract(ctx context.Context, r io.ReaderAt, size int64) (Result, error) {
 			scaleAt = 20
 		}
 		if len(mdhd) < scaleAt+4 {
-			return result, errFormat
+			return idx, errFormat
 		}
 		scale := binary.BigEndian.Uint32(mdhd[scaleAt:])
 		if scale == 0 {
-			return result, errFormat
+			return idx, errFormat
 		}
 		sz := child(table, "stsz")
 		if len(sz) < 12 {
-			return result, errFormat
+			return idx, errFormat
 		}
 		constant := binary.BigEndian.Uint32(sz[4:8])
 		count := int(binary.BigEndian.Uint32(sz[8:12]))
 		if count > maxSamples || constant == 0 && count > (len(sz)-12)/4 {
-			return result, errFormat
+			return idx, errFormat
 		}
 		sizes := make([]uint32, count)
 		for i := range sizes {
@@ -204,7 +211,7 @@ func Extract(ctx context.Context, r io.ReaderAt, size int64) (Result, error) {
 		}
 		times, n, err := entries(child(table, "stts"), 8)
 		if err != nil {
-			return result, err
+			return idx, err
 		}
 		starts := make([]float64, 0, count)
 		ticks := uint64(0)
@@ -212,7 +219,7 @@ func Extract(ctx context.Context, r io.ReaderAt, size int64) (Result, error) {
 			runs := int(binary.BigEndian.Uint32(times[i*8:]))
 			delta := binary.BigEndian.Uint32(times[i*8+4:])
 			if runs > count-len(starts) {
-				return result, errFormat
+				return idx, errFormat
 			}
 			for j := 0; j < runs; j++ {
 				starts = append(starts, float64(ticks)/float64(scale))
@@ -220,15 +227,15 @@ func Extract(ctx context.Context, r io.ReaderAt, size int64) (Result, error) {
 			}
 		}
 		if len(starts) != count {
-			return result, errFormat
+			return idx, errFormat
 		}
-		result.Duration = float64(ticks) / float64(scale)
+		duration := float64(ticks) / float64(scale)
 		timelineOffset, editedDuration, err := editTimeline(track.data, moov, scale)
 		if err != nil {
-			return result, err
+			return idx, err
 		}
 		if editedDuration >= 0 {
-			result.Duration = editedDuration
+			duration = editedDuration
 		}
 		chunks, chunkCount, err := entries(child(table, "stco"), 4)
 		wide := false
@@ -237,26 +244,24 @@ func Extract(ctx context.Context, r io.ReaderAt, size int64) (Result, error) {
 			wide = true
 		}
 		if err != nil {
-			return result, err
+			return idx, err
 		}
 		mapping, mappingCount, err := entries(child(table, "stsc"), 12)
 		if err != nil || mappingCount == 0 {
-			return result, errFormat
+			return idx, errFormat
 		}
 		if binary.BigEndian.Uint32(mapping) != 1 {
-			return result, errFormat
+			return idx, errFormat
 		}
+		offsets := make([]int64, 0, count)
 		sampleIndex, mapIndex := 0, 0
 		for c := 0; c < chunkCount; c++ {
-			if err := ctx.Err(); err != nil {
-				return result, err
-			}
 			for mapIndex+1 < mappingCount && int(binary.BigEndian.Uint32(mapping[(mapIndex+1)*12:])) <= c+1 {
 				mapIndex++
 			}
 			perChunk := int(binary.BigEndian.Uint32(mapping[mapIndex*12+4:]))
 			if perChunk < 1 || perChunk > count-sampleIndex {
-				return result, errFormat
+				return idx, errFormat
 			}
 			var offset uint64
 			if wide {
@@ -265,46 +270,132 @@ func Extract(ctx context.Context, r io.ReaderAt, size int64) (Result, error) {
 				offset = uint64(binary.BigEndian.Uint32(chunks[c*4:]))
 			}
 			for j := 0; j < perChunk; j++ {
-				if sampleIndex%64 == 0 {
-					if err := ctx.Err(); err != nil {
-						return result, err
-					}
-				}
 				length := uint64(sizes[sampleIndex])
 				if offset > uint64(size) || length > uint64(size)-offset {
-					return result, errFormat
+					return idx, errFormat
 				}
-				metadata, ok, err := readSample(r, int64(offset), int64(length), nalWidth)
-				if err != nil {
-					return result, err
-				}
-				if ok {
-					metadata.Time = starts[sampleIndex] + timelineOffset
-					if metadata.Time < 0 {
-						// Keep the last preroll state for the first displayed frame after a trim.
-						metadata.Time = 0
-						if len(result.Samples) > 0 {
-							result.Samples[len(result.Samples)-1] = metadata
-						} else {
-							result.Samples = append(result.Samples, metadata)
-						}
-					} else if metadata.Time <= result.Duration {
-						result.Samples = append(result.Samples, metadata)
-					}
-				}
+				offsets = append(offsets, int64(offset))
 				offset += length
 				sampleIndex++
 			}
 		}
 		if sampleIndex != count {
-			return result, errFormat
+			return idx, errFormat
 		}
-		return result, nil
+		return trackIndex{
+			found:          true,
+			nalWidth:       nalWidth,
+			duration:       duration,
+			timelineOffset: timelineOffset,
+			starts:         starts,
+			offsets:        offsets,
+			sizes:          sizes,
+		}, nil
+	}
+	return idx, nil
+}
+
+// seiScratch reuses per-sample buffers across a clip to avoid thousands of
+// heap allocations on memory-constrained hardware.
+type seiScratch struct {
+	nal  []byte
+	rbsp []byte
+}
+
+// Extract uses decode timestamps, matching Glovebox's playback view, which
+// removes Tesla's problematic composition offsets through package mp4fix.
+// Original recordings are never modified. Fragmented MP4 is not guessed at.
+func Extract(ctx context.Context, r io.ReaderAt, size int64) (Result, error) {
+	result := Result{Samples: []Sample{}}
+	idx, err := parseVideoTrack(ctx, r, size)
+	if err != nil || !idx.found {
+		return result, err
+	}
+	result.Duration = idx.duration
+	var scratch seiScratch
+	for i := range idx.offsets {
+		if i%64 == 0 {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+		}
+		metadata, ok, err := readSample(r, idx.offsets[i], int64(idx.sizes[i]), idx.nalWidth, &scratch)
+		if err != nil {
+			return result, err
+		}
+		if ok {
+			metadata.Time = idx.starts[i] + idx.timelineOffset
+			if metadata.Time < 0 {
+				// Keep the last preroll state for the first displayed frame after a trim.
+				metadata.Time = 0
+				if len(result.Samples) > 0 {
+					result.Samples[len(result.Samples)-1] = metadata
+				} else {
+					result.Samples = append(result.Samples, metadata)
+				}
+			} else if metadata.Time <= result.Duration {
+				result.Samples = append(result.Samples, metadata)
+			}
+		}
 	}
 	return result, nil
 }
 
-func readSample(r io.ReaderAt, off, size int64, width int) (Sample, bool, error) {
+// Match scans a clip's telemetry and stops as soon as pred returns true for
+// any in-range sample. It probes at a coarse stride first (~1/s at 36 fps) so
+// moving clips finish in a few reads instead of scanning every frame, then
+// checks the remaining frames only if nothing matched yet.
+func Match(ctx context.Context, r io.ReaderAt, size int64, pred func(Sample) bool) (hasTelemetry, matched bool, err error) {
+	idx, err := parseVideoTrack(ctx, r, size)
+	if err != nil || !idx.found {
+		return false, false, err
+	}
+	var scratch seiScratch
+	const stride = 36
+	check := func(i int) (bool, error) {
+		metadata, ok, err := readSample(r, idx.offsets[i], int64(idx.sizes[i]), idx.nalWidth, &scratch)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return false, nil
+		}
+		t := idx.starts[i] + idx.timelineOffset
+		if t > idx.duration {
+			return false, nil
+		}
+		if t < 0 {
+			t = 0
+		}
+		metadata.Time = t
+		hasTelemetry = true
+		return pred(metadata), nil
+	}
+	for i := 0; i < len(idx.offsets); i += stride {
+		if err := ctx.Err(); err != nil {
+			return hasTelemetry, false, err
+		}
+		if hit, err := check(i); err != nil || hit {
+			return hasTelemetry, hit, err
+		}
+	}
+	for i := range idx.offsets {
+		if i%stride == 0 {
+			continue
+		}
+		if i%64 == 0 {
+			if err := ctx.Err(); err != nil {
+				return hasTelemetry, false, err
+			}
+		}
+		if hit, err := check(i); err != nil || hit {
+			return hasTelemetry, hit, err
+		}
+	}
+	return hasTelemetry, false, nil
+}
+
+func readSample(r io.ReaderAt, off, size int64, width int, scratch *seiScratch) (Sample, bool, error) {
 	var result Sample
 	found := false
 	end := off + size
@@ -325,11 +416,19 @@ func readSample(r io.ReaderAt, off, size int64, width int) (Sample, bool, error)
 			return result, false, errFormat
 		}
 		if prefix[width]&31 == 6 && length <= 64<<10 {
-			nal := make([]byte, length)
+			var nal []byte
+			if scratch != nil {
+				if cap(scratch.nal) < int(length) {
+					scratch.nal = make([]byte, length)
+				}
+				nal = scratch.nal[:length]
+			} else {
+				nal = make([]byte, length)
+			}
 			if _, err := r.ReadAt(nal, off); err != nil {
 				return result, false, err
 			}
-			if sample, ok := decodeSEI(nal); ok {
+			if sample, ok := decodeSEIBuf(nal, scratch); ok {
 				result, found = sample, true
 			}
 		}
@@ -338,10 +437,21 @@ func readSample(r io.ReaderAt, off, size int64, width int) (Sample, bool, error)
 	return result, found, nil
 }
 func decodeSEI(nal []byte) (Sample, bool) {
+	return decodeSEIBuf(nal, nil)
+}
+func decodeSEIBuf(nal []byte, scratch *seiScratch) (Sample, bool) {
 	if len(nal) < 4 || nal[0]&31 != 6 {
 		return Sample{}, false
 	}
-	rbsp := make([]byte, 0, len(nal))
+	var rbsp []byte
+	if scratch != nil {
+		if cap(scratch.rbsp) < len(nal) {
+			scratch.rbsp = make([]byte, 0, len(nal))
+		}
+		rbsp = scratch.rbsp[:0]
+	} else {
+		rbsp = make([]byte, 0, len(nal))
+	}
 	zeros := 0
 	for _, b := range nal[1:] {
 		if zeros >= 2 && b == 3 {
@@ -354,6 +464,9 @@ func decodeSEI(nal []byte) (Sample, bool) {
 		} else {
 			zeros = 0
 		}
+	}
+	if scratch != nil {
+		scratch.rbsp = rbsp
 	}
 	for pos := 0; pos < len(rbsp)-1; {
 		typ := 0

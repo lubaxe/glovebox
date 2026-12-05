@@ -374,6 +374,25 @@ func TestRsyncMirror(t *testing.T) {
 	}
 }
 
+func TestRsyncSSHArgsHardwareAES(t *testing.T) {
+	orig := hasHardwareAES
+	t.Cleanup(func() { hasHardwareAES = orig })
+
+	tg := &Rsync{Port: 22, Key: "/k", KnownHosts: "/kh"}
+
+	hasHardwareAES = func() bool { return true }
+	withAES := strings.Join(tg.sshArgs(), " ")
+	if !strings.Contains(withAES, "Ciphers=aes128-gcm@openssh.com,chacha20-poly1305@openssh.com") {
+		t.Errorf("with HW AES, expected AES-GCM cipher preference in %q", withAES)
+	}
+
+	hasHardwareAES = func() bool { return false }
+	withoutAES := strings.Join(tg.sshArgs(), " ")
+	if strings.Contains(withoutAES, "Ciphers=") {
+		t.Errorf("without HW AES, unexpected Ciphers override in %q", withoutAES)
+	}
+}
+
 // fakeRC is enough of rclone's remote control API for the session.
 type fakeRC struct {
 	mu    sync.Mutex

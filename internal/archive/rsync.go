@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lubaxe/glovebox/internal/system"
+	"golang.org/x/sys/cpu"
 )
 
 // Rsync archives to a folder on a server with rsync over SSH. One SSH
@@ -37,14 +38,26 @@ func (t *Rsync) String() string { return fmt.Sprintf("%s@%s:%s", t.User, t.Serve
 
 func (t *Rsync) dest() string { return t.User + "@" + t.Server }
 
+// hasHardwareAES reports whether the CPU has hardware AES instructions.
+// Replaced in tests.
+var hasHardwareAES = func() bool {
+	return cpu.ARM64.HasAES || cpu.X86.HasAES
+}
+
 // sshArgs are the options for every ssh command.
 func (t *Rsync) sshArgs() []string {
-	return []string{
+	args := []string{
 		"-p", strconv.Itoa(t.Port), "-i", t.Key,
 		"-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + t.KnownHosts,
 		"-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
 	}
+	if hasHardwareAES() {
+		// Prefer hardware-accelerated AES-GCM over software ChaCha20 on CPUs
+		// with AES instructions (e.g. Cubie A7Z / ARMv8.2).
+		args = append(args, "-o", "Ciphers=aes128-gcm@openssh.com,chacha20-poly1305@openssh.com")
+	}
+	return args
 }
 
 // rsh is the ssh command for rsync's -e, which splits it on spaces and

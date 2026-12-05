@@ -10,9 +10,11 @@ service. Needs key-based SSH and passwordless sudo on the Pi.
 .EXAMPLE
 ./scripts/deploy.ps1
 ./scripts/deploy.ps1 -Target glovebox@192.168.1.50
+./scripts/deploy.ps1 -Target radxa@192.168.1.60 -Arm64 v8.2
 #>
 param(
-    [string]$Target = $(if ($env:GLOVEBOX_TARGET) { $env:GLOVEBOX_TARGET } else { 'glovebox@192.168.1.50' })
+    [string]$Target = $(if ($env:GLOVEBOX_TARGET) { $env:GLOVEBOX_TARGET } else { 'glovebox@192.168.1.50' }),
+    [string]$Arm64 = ''
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -24,13 +26,15 @@ $outDir = Join-Path ([IO.Path]::GetTempPath()) 'glovebox-deploy'
 New-Item -ItemType Directory -Force $outDir | Out-Null
 $out = Join-Path $outDir 'glovebox'
 
-Write-Host "Building glovebox $version for linux/arm64"
+$archLabel = if ($Arm64) { "linux/arm64 (GOARM64=$Arm64)" } else { 'linux/arm64' }
+Write-Host "Building glovebox $version for $archLabel"
 $env:GOOS = 'linux'; $env:GOARCH = 'arm64'; $env:CGO_ENABLED = '0'
+if ($Arm64) { $env:GOARM64 = $Arm64 }
 try {
     go build -trimpath -ldflags "-s -w -X main.version=$version" -o $out ./cmd/glovebox
     if ($LASTEXITCODE -ne 0) { throw 'go build failed' }
 } finally {
-    Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED -ErrorAction SilentlyContinue
+    Remove-Item Env:GOOS, Env:GOARCH, Env:GOARM64, Env:CGO_ENABLED -ErrorAction SilentlyContinue
 }
 
 Write-Host "Copying to $Target"

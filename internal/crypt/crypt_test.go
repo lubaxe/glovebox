@@ -103,6 +103,10 @@ func newRecovery(t *testing.T) (Recovery, *age.X25519Identity) {
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 func TestFormatCreatesKeyAndUsesAdiantum(t *testing.T) {
+	orig := hasHardwareAES
+	hasHardwareAES = func() bool { return false }
+	t.Cleanup(func() { hasHardwareAES = orig })
+
 	f := &fakeLUKS{}
 	v, r := newVolume(t, f)
 	if err := v.Format(context.Background(), "/dev/mmcblk0p3"); err != nil {
@@ -124,6 +128,23 @@ func TestFormatCreatesKeyAndUsesAdiantum(t *testing.T) {
 	}
 	if again, _ := os.ReadFile(v.KeyFile); string(again) != string(key) {
 		t.Error("the device key changed")
+	}
+}
+
+func TestFormatUsesAESXTSWithHardwareAES(t *testing.T) {
+	orig := hasHardwareAES
+	hasHardwareAES = func() bool { return true }
+	t.Cleanup(func() { hasHardwareAES = orig })
+
+	f := &fakeLUKS{}
+	v, r := newVolume(t, f)
+	if err := v.Format(context.Background(), "/dev/mmcblk0p3"); err != nil {
+		t.Fatal(err)
+	}
+	want := "cryptsetup luksFormat -q --type luks2 --luks2-metadata-size 16384 --luks2-keyslots-size 16777216 --cipher aes-xts-plain64 --key-size 512 --sector-size 4096 " +
+		"--pbkdf pbkdf2 --pbkdf-force-iterations 1000 --label glovebox-crypt --key-file " + v.KeyFile + " /dev/mmcblk0p3"
+	if got := r.Commands(); len(got) != 1 || got[0] != want {
+		t.Errorf("commands = %q\nwant %q", got, want)
 	}
 }
 

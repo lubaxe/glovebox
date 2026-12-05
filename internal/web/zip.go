@@ -77,11 +77,12 @@ func (s *Server) writeZip(w http.ResponseWriter, r *http.Request, name string, f
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".zip"}))
 	zw := zip.NewWriter(w)
+	buf := make([]byte, 64<<10)
 	for _, f := range files {
 		if err := r.Context().Err(); err != nil {
 			return // the download was cancelled
 		}
-		src, err := s.Clips.Open(f.Snapshot, f.Path)
+		src, err := s.Clips.OpenCurrent(f.Snapshot, f.Path)
 		if err != nil {
 			s.Log.Warn("zip: skipping a file", "file", f.Path, "err", err)
 			continue
@@ -95,7 +96,7 @@ func (s *Server) writeZip(w http.ResponseWriter, r *http.Request, name string, f
 		hdr.SetMode(0o644)
 		dst, err := zw.CreateHeader(hdr)
 		if err == nil {
-			_, err = io.Copy(dst, src)
+			_, err = io.CopyBuffer(dst, src, buf)
 		}
 		src.Close()
 		if err != nil {
