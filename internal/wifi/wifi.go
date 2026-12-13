@@ -65,7 +65,10 @@ type Manager struct {
 	// Grace is how long after starting to wait for Wi-Fi before turning the
 	// setup network on, so a Pi that was set up gets the chance to join.
 	Grace time.Duration
-	Now   func() time.Time
+	// InterfaceWait is how long Run waits for a Wi-Fi interface (e.g. a USB
+	// Wi-Fi chip that enumerates after glovebox starts) before giving up.
+	InterfaceWait time.Duration
+	Now           func() time.Time
 
 	mu     sync.Mutex
 	apOn   bool
@@ -75,7 +78,7 @@ type Manager struct {
 
 // New returns a Manager for the running system.
 func New(r system.Runner, log *slog.Logger) *Manager {
-	return &Manager{Root: "/", Runner: r, Log: log, StateDir: "/etc/glovebox", ResetFile: "/boot/firmware/glovebox-setup", Linger: 30 * time.Minute, Grace: 2 * time.Minute, Now: time.Now}
+	return &Manager{Root: "/", Runner: r, Log: log, StateDir: "/etc/glovebox", ResetFile: "/boot/firmware/glovebox-setup", Linger: 30 * time.Minute, Grace: 2 * time.Minute, InterfaceWait: 60 * time.Second, Now: time.Now}
 }
 
 func (m *Manager) path(abs string) string { return filepath.Join(m.Root, filepath.FromSlash(abs)) }
@@ -437,9 +440,38 @@ func (m *Manager) wantAP() bool {
 }
 
 // Run keeps the setup network on or off as needed until ctx is done.
-func (m *Manager) Run(ctx context.Context) {
+func (m *Manager) waitForInterface(ctx context.Context) (string, bool) {
 	iface := m.clientInterface()
-	if _, err := os.Stat(m.path("/sys/class/net/" + iface)); err != nil {
+	if _, err := os.Stat(m.path("/sys/class/net/" + iface)); err == nil {
+		return iface, true
+	}
+	if m.InterfaceWait <= 0 {
+		return iface, false
+	}
+	m.Log.Info("waiting for Wi-Fi interface", "interface", iface, "timeout", m.InterfaceWait)
+	deadline := time.NewTimer(m.InterfaceWait)
+	defer deadline.Stop()
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return iface, false
+		case <-deadline.C:
+			return m.clientInterface(), false
+		case <-poll.C:
+			iface = m.clientInterface()
+			if _, err := os.Stat(m.path("/sys/class/net/" + iface)); err == nil {
+				m.Log.Info("Wi-Fi interface ready", "interface", iface)
+				return iface, true
+			}
+		}
+	}
+}
+
+func (m *Manager) Run(ctx context.Context) {
+	iface, ok := m.waitForInterface(ctx)
+	if !ok {
 		m.Log.Info("no Wi-Fi; no setup network", "interface", iface)
 		return
 	}
@@ -488,12 +520,30 @@ func (m *Manager) apSSID() string {
 	return "Glovebox-" + strings.ToUpper(mac[len(mac)-4:])
 }
 
+const apLinkRule = "[Match]\nOriginalName=" + APInterface + "\n\n[Link]\nName=" + APInterface + "\n"
+
+func (m *Manager) ensureAPLinkRule(ctx context.Context) {
+	p := m.path("/etc/systemd/network/10-glovebox-ap0.link")
+	if b, err := os.ReadFile(p); err == nil && string(b) == apLinkRule {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return
+	}
+	if err := os.WriteFile(p, []byte(apLinkRule), 0o644); err != nil {
+		return
+	}
+	_, _ = m.Runner.Run(ctx, "udevadm", "control", "--reload")
+}
+
 func (m *Manager) startAP(ctx context.Context) error {
 	iface := m.clientInterface()
+	m.ensureAPLinkRule(ctx)
 	if _, err := os.Stat(m.path("/sys/class/net/" + APInterface)); errors.Is(err, fs.ErrNotExist) {
 		if _, err := m.Runner.Run(ctx, "iw", "dev", iface, "interface", "add", APInterface, "type", "__ap"); err != nil {
 			return fmt.Errorf("adding %s: %w", APInterface, err)
 		}
+		_, _ = m.Runner.Run(ctx, "udevadm", "settle", "--timeout=3")
 	}
 	// both interfaces share the radio; don't let it doze while one is idle
 	_, _ = m.Runner.Run(ctx, "iw", "dev", iface, "set", "power_save", "off")

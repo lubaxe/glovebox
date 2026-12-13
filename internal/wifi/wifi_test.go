@@ -360,3 +360,20 @@ func TestDetectNonDefaultInterface(t *testing.T) {
 		t.Errorf("commands: %v", r.Commands())
 	}
 }
+
+func TestWaitForInterfaceAppearsLate(t *testing.T) {
+	root := t.TempDir()
+	m := New(&system.FakeRunner{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m.Root = root
+	m.InterfaceWait = 3 * time.Second
+
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		_ = os.MkdirAll(filepath.Join(root, "sys", "class", "net", "wlan0"), 0o755)
+	}()
+
+	iface, ok := m.waitForInterface(context.Background())
+	if !ok || iface != "wlan0" {
+		t.Fatalf("waitForInterface = (%q, %v), want (wlan0, true)", iface, ok)
+	}
+}

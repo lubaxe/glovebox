@@ -79,6 +79,23 @@
     return h('input', { type: 'text', value: obj[key] ?? '', autocomplete: 'off', spellcheck: 'false', ...attrs, oninput: (e) => { obj[key] = e.target.value; } });
   }
 
+  // passwordInput wraps a password field with an inline Show/Hide toggle.
+  function passwordInput(attrs = {}) {
+    const input = h('input', { type: 'password', autocomplete: 'off', ...attrs });
+    const toggle = h('button', {
+      type: 'button',
+      class: 'pw-toggle',
+      'aria-label': 'Show password',
+      onclick: () => {
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        toggle.textContent = show ? 'Hide' : 'Show';
+        toggle.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      },
+    }, 'Show');
+    return h('div', { class: 'pw-wrap' }, input, toggle);
+  }
+
   function check(obj, key, label) {
     return h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: obj[key], onchange: (e) => { obj[key] = e.target.checked; } }), h('span', {}, label));
   }
@@ -107,19 +124,14 @@
       h('div', {}, h('h3', {}, title), intro ? h('p', {}, intro) : null, ...body));
   }
 
-  async function mount(root, opts = {}) {
-    root.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
-    let s;
-    try {
-      s = await request('GET', '/api/setup');
-    } catch (e) {
-      root.replaceChildren(h('p', { class: 'result bad' }, `Couldn't load the settings: ${e.message}`));
-      if (opts.onError) opts.onError(e);
-      return;
-    }
+  // createSetupControls builds the shared backup/drive controls and save logic
+  // used by both the Settings page (mount) and the step-by-step wizard.
+  async function createSetupControls(opts = {}) {
+    const s = await request('GET', '/api/setup');
     const a = s.archive;
     if (!a.rsync.port) a.rsync.port = 22;
     if (!a.enabled && !a.smb.server && !a.nfs.server && !a.rsync.server && !a.rclone.remote) a.enabled = true;
+    const initialSnapshot = JSON.stringify(s);
 
     // ---- 1. type ----
     const typeBox = h('div', { class: 'type-cards', role: 'radiogroup' });
@@ -158,8 +170,12 @@
           field('Share', text(m, 'share', { placeholder: 'TeslaCam' })),
           field('Folder in the share', text(m, 'folder', { placeholder: 'optional' })),
           field('Username', text(m, 'username', { placeholder: 'carcam' })),
-          field('Password', text(m, 'password', { type: 'password', placeholder: m.password_set ? 'unchanged' : '' }),
-            m.password_set ? 'Leave empty to keep the saved one.' : null)),
+          field('Password', passwordInput({
+            value: m.password ?? '',
+            placeholder: m.password_set ? 'unchanged' : '',
+            oninput: (e) => { m.password = e.target.value; },
+          }),
+          m.password_set ? 'Leave empty to keep the saved one.' : null)),
         h('details', { class: 'advanced' }, h('summary', {}, 'Advanced'),
           h('div', { class: 'fields' },
             field('SMB version', h('select', { onchange: (e) => { m.version = e.target.value; } },
@@ -170,7 +186,7 @@
         const m = a.nfs;
         parts.push(h('div', { class: 'fields' },
           field('Server', text(m, 'server', { placeholder: '192.168.1.10' })),
-          field('Export', text(m, 'export', { placeholder: '/mnt/user/TeslaCam' }), 'The exported folder\'s path on the server. It must allow writes from the Pi.'),
+          field('Export', text(m, 'export', { placeholder: '/mnt/user/TeslaCam' }), 'The exported folder\'s path on the server. It must allow writes from Glovebox.'),
           field('Folder in the export', text(m, 'folder', { placeholder: 'optional' }))),
         h('details', { class: 'advanced' }, h('summary', {}, 'Advanced'), h('div', { class: 'fields' }, checkField(false))));
       } else if (t === 'rsync') {
@@ -267,13 +283,10 @@
       }));
     }
 
-    // ---- 4. save ----
-    const saveOut = h('div');
-    const saveBtn = h('button', { type: 'button', class: 'btn-primary' }, 'Save and restart');
-    saveBtn.addEventListener('click', () => busy(saveBtn, saveOut, 'Saving…', async () => {
+    async function saveAndWait(out) {
       const r = await request('PUT', '/api/setup', s);
       if (!r.restarting) return 'Saved. Restart Glovebox to use the new settings.';
-      saveOut.replaceChildren(result('busy', 'Saved. Glovebox is restarting…'));
+      out.replaceChildren(result('busy', 'Saved. Glovebox is restarting…'));
       await new Promise((ok) => setTimeout(ok, 3000));
       for (let i = 0; i < 40; i++) {
         try {
@@ -283,11 +296,46 @@
       }
       if (opts.onSaved) opts.onSaved();
       return 'Saved. Glovebox restarted with the new settings.';
-    }));
+    }
 
     renderTypes();
     renderConn();
     renderDrives();
+
+    return {
+      s,
+      a,
+      typeBox,
+      connBox,
+      drivesBox,
+      saveAndWait,
+      isDirty: () => JSON.stringify(s) !== initialSnapshot,
+      hasTarget: () => Boolean(
+        (a.type === 'smb' && a.smb.server && a.smb.share)
+        || (a.type === 'nfs' && a.nfs.server && a.nfs.export)
+        || (a.type === 'rsync' && a.rsync.server && a.rsync.path)
+        || (a.type === 'rclone' && a.rclone.remote),
+      ),
+      enabledDrives: () => DRIVES.filter((d) => s.drives[d.id].size && s.drives[d.id].size !== '0'),
+    };
+  }
+
+  async function mount(root, opts = {}) {
+    root.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
+    let ctrl;
+    try {
+      ctrl = await createSetupControls(opts);
+    } catch (e) {
+      root.replaceChildren(h('p', { class: 'result bad' }, `Couldn't load the settings: ${e.message}`));
+      if (opts.onError) opts.onError(e);
+      return;
+    }
+    const { s, a, typeBox, connBox, drivesBox, saveAndWait } = ctrl;
+
+    // ---- 4. save ----
+    const saveOut = h('div');
+    const saveBtn = h('button', { type: 'button', class: 'btn-primary' }, 'Save and restart');
+    saveBtn.addEventListener('click', () => busy(saveBtn, saveOut, 'Saving…', () => saveAndWait(saveOut)));
     // other pages add their own steps before and after: functions of the
     // step's number
     let n = 0;
@@ -438,7 +486,7 @@
         h('div', { class: 'fields' },
           field('Network', h('div', { class: 'row' }, list, h('button', { type: 'button', class: 'btn-quiet', onclick: scan }, 'Scan'))),
           otherField,
-          field('Password', h('input', { type: 'password', autocomplete: 'off', oninput: (e) => { form.password = e.target.value; } }), 'Empty for an open network. 2.4 GHz only.'),
+          field('Password', h('input', { type: 'password', autocomplete: 'off', oninput: (e) => { form.password = e.target.value; } }), 'Empty for an open network.'),
           field('Country', country, 'For the allowed Wi-Fi channels.')),
         h('div', { class: 'row' }, join), out];
       if (wifi.connected) {
@@ -491,32 +539,295 @@
     };
   }
 
-  // wizard shows the first-run setup: Wi-Fi, then the setup page's steps,
-  // then the car.
+  // wizard shows a focused step-by-step setup flow (one step per screen):
+  // Wi-Fi -> Backups -> Extra drives -> Your car -> Review & finish.
   async function wizard(root, opts = {}) {
     root.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
-    const [wifi, car] = await Promise.all([
-      request('GET', '/api/wifi').catch(() => null),
-      request('GET', '/api/car').catch(() => null)]);
-    const again = () => wizard(root, opts);
-    const rerun = wifi?.setup_done;
-    const skip = h('button', { type: 'button', class: 'btn-quiet' }, rerun ? 'Close' : 'Skip setup');
-    skip.addEventListener('click', async () => {
+    let wifi, car, ctrl;
+    try {
+      [wifi, car, ctrl] = await Promise.all([
+        request('GET', '/api/wifi').catch(() => null),
+        request('GET', '/api/car').catch(() => null),
+        createSetupControls(opts),
+      ]);
+    } catch (e) {
+      root.replaceChildren(h('p', { class: 'result bad' }, `Couldn't load the setup wizard: ${e.message}`));
+      return;
+    }
+
+    const { s, a, typeBox, connBox, drivesBox, saveAndWait, isDirty, hasTarget, enabledDrives } = ctrl;
+    const rerun = Boolean(wifi?.setup_done);
+    const skipAll = h('button', { type: 'button', class: 'btn-quiet' }, rerun ? 'Close' : 'Skip setup');
+    skipAll.addEventListener('click', async () => {
       await request('POST', '/api/setup/finish', {}).catch(() => {});
       if (opts.onFinish) opts.onFinish();
     });
-    const box = h('div');
-    root.replaceChildren(h('div', { class: rerun ? 'welcome' : 'welcome hero' },
-      h('div', {},
-        h('h2', {}, rerun ? 'Change your setup' : ['Welcome to Glovebox', h('span', { class: 'dot' }, '.')]),
-        h('p', {}, rerun ? 'Open only what you want to change.' : 'A few steps to automatic backups.')),
-      h('div', { class: 'row' }, rerun ? h('a', { class: 'btn btn-quiet', href: '#/settings' }, 'All settings') : null, skip)), box);
-    await mount(box, {
-      before: wifi ? [wifiStep(wifi, again)] : [],
-      after: rerun ? [carStep(car)] : [carStep(car), finishStep(opts.onFinish)],
-      onSaved: again,
-      fold: true,
+
+    // ---- Step 1: Wi-Fi ----
+    let wifiState = wifi;
+    let wifiChanging = false;
+    let wifiScanned = false;
+    const wifiOut = h('div');
+    const wifiForm = { ssid: '', password: '', country: '' };
+    const wifiOther = h('input', { type: 'text', placeholder: 'Network name', autocomplete: 'off', spellcheck: 'false', oninput: (e) => { wifiForm.ssid = e.target.value; } });
+    const wifiOtherField = field('Network name', wifiOther);
+    const wifiList = h('select', { onchange: (e) => { wifiForm.ssid = e.target.value; wifiOtherField.hidden = wifiForm.ssid !== ''; } });
+    const scanWifi = async () => {
+      wifiScanned = true;
+      wifiList.replaceChildren(h('option', { value: '' }, 'Scanning…'));
+      try {
+        const nets = await request('GET', '/api/wifi/networks');
+        wifiList.replaceChildren(
+          ...nets.map((n) => h('option', { value: n.ssid }, `${n.ssid}${n.secure ? '' : ' (open)'}`)),
+          h('option', { value: '' }, 'Other network…'),
+        );
+        wifiForm.ssid = nets.length ? nets[0].ssid : '';
+        wifiOtherField.hidden = wifiForm.ssid !== '';
+      } catch (e) {
+        wifiList.replaceChildren(h('option', { value: '' }, 'Other network…'));
+        wifiOut.replaceChildren(result('bad', `Scan failed: ${e.message}`));
+      }
+    };
+    const wifiCountry = h('select', { onchange: (e) => { wifiForm.country = e.target.value; } },
+      h('option', { value: '' }, 'Unchanged'), COUNTRIES.map(([c, name]) => h('option', { value: c }, name)));
+    const wifiJoinBtn = h('button', { type: 'button', class: 'btn-primary' }, 'Connect');
+    wifiJoinBtn.addEventListener('click', () => busy(wifiJoinBtn, wifiOut, 'Connecting… your phone may drop off briefly.', async () => {
+      const sent = Date.now();
+      let res;
+      try {
+        res = await request('POST', '/api/wifi/join', wifiForm);
+      } catch {
+        for (let i = 0; i < 45 && !res; i++) {
+          await sleep(2000);
+          try {
+            const st = await request('GET', '/api/wifi');
+            if (st.last_join && new Date(st.last_join.at).getTime() >= sent - 5000) res = st.last_join;
+          } catch { /* still reconnecting */ }
+        }
+        if (!res) throw new Error('Lost connection. Rejoin Glovebox\'s network and reload.');
+      }
+      if (!res.ok) throw new Error(res.error);
+      wifiState = await request('GET', '/api/wifi').catch(() => ({
+        ...wifiState, connected: true, ssid: res.ssid, address: res.address,
+      }));
+      wifiChanging = false;
+      setTimeout(() => {
+        if (currentIdx === 0 && steps.length > 1) currentIdx = 1;
+        renderWizard();
+      }, 900);
+      return `Connected to ${res.ssid}${res.address ? ` as ${res.address}` : ''}.`;
+    }));
+
+    function renderWifiStep() {
+      const w = wifiState;
+      const where = h('p', {},
+        `Glovebox is connected to ${w.ssid}. Open `,
+        h('a', { href: `http://${w.hostname}.local:8080` }, `http://${w.hostname}.local:8080`),
+        w.address ? [' or ', h('a', { href: `http://${w.address}:8080` }, `http://${w.address}:8080`)] : null,
+        ' from any device on your network.');
+      if (w.connected && !wifiChanging) {
+        const changeBtn = h('button', { type: 'button' }, 'Change Wi-Fi');
+        changeBtn.addEventListener('click', () => { wifiChanging = true; scanWifi(); renderWizard(); });
+        return [
+          result('ok', `Connected to ${w.ssid}${w.address ? ` (${w.address})` : ''}`),
+          where,
+          h('div', { class: 'row' }, changeBtn),
+        ];
+      }
+      if (!wifiScanned) scanWifi();
+      return [
+        h('p', { class: 'wiz-intro' }, w.access_point
+          ? ['Pick your home Wi-Fi network for automatic backups. ', tip(`Once connected, carry on here or open http://${w.hostname}.local:8080 from home Wi-Fi.`)]
+          : 'Pick your home Wi-Fi network for automatic backups.'),
+        h('div', { class: 'fields' },
+          field('Network', h('div', { class: 'row' }, wifiList, h('button', { type: 'button', class: 'btn-quiet', onclick: scanWifi }, 'Scan'))),
+          wifiOtherField,
+          field('Password', passwordInput({
+            oninput: (e) => { wifiForm.password = e.target.value; },
+            onkeydown: (e) => { if (e.key === 'Enter' && !wifiJoinBtn.disabled) { e.preventDefault(); wifiJoinBtn.click(); } },
+          }), 'Empty for an open network.'),
+          field('Country', wifiCountry, 'For the allowed Wi-Fi channels.')),
+        h('div', { class: 'row' }, wifiJoinBtn, w.connected ? h('button', { type: 'button', class: 'btn-quiet', onclick: () => { wifiChanging = false; renderWizard(); } }, 'Cancel') : null),
+        wifiOut,
+      ];
+    }
+
+    // ---- Step 2: Backups ----
+    const backupDetails = h('div', { class: 'wiz-backup-details' }, typeBox, connBox);
+    const backupToggle = h('label', { class: 'check' },
+      h('input', {
+        type: 'checkbox',
+        checked: a.enabled,
+        onchange: (e) => { a.enabled = e.target.checked; backupDetails.hidden = !a.enabled; renderStepper(); },
+      }),
+      h('span', {}, 'Back up clips when the car is home'));
+    backupDetails.hidden = !a.enabled;
+
+    function renderBackupStep() {
+      backupDetails.hidden = !a.enabled;
+      return [
+        h('p', { class: 'wiz-intro' }, 'Choose where Sentry events, saved clips, and driving footage are copied when you pull into your garage.'),
+        backupToggle,
+        backupDetails,
+      ];
+    }
+
+    // ---- Step 3: Extra drives ----
+    function renderDrivesStep() {
+      return [
+        h('p', { class: 'wiz-intro' }, 'Optional extra USB drives for Music, Light Show, or Boombox, synced from folders on your backup server.'),
+        drivesBox,
+      ];
+    }
+
+    // ---- Step 4: Your car ----
+    const carOut = h('div');
+    const carVin = h('input', {
+      type: 'text', class: 'vin-input', value: car?.vin || '', placeholder: '17 characters',
+      maxlength: 17, autocomplete: 'off', spellcheck: 'false',
     });
+    const carSaveBtn = h('button', { type: 'button' }, 'Save VIN');
+    carSaveBtn.addEventListener('click', () => busy(carSaveBtn, carOut, 'Saving…', async () => {
+      await request('PUT', '/api/car/vin', { vin: carVin.value });
+      car.vin = carVin.value;
+      renderStepper();
+      return 'Saved.';
+    }));
+
+    function renderCarStep() {
+      if (car.paired) {
+        return [
+          result('ok', 'Car is paired over Bluetooth for keep-awake.'),
+          h('p', { class: 'wiz-intro' }, 'Glovebox will keep your car awake while backups are running.'),
+          h('p', {}, h('a', { href: '#/car' }, 'Manage pairing on the Car page')),
+        ];
+      }
+      return [
+        h('p', { class: 'wiz-intro' }, ['Optional: pair with your Tesla over Bluetooth so the car stays awake until backups finish. ',
+          tip('A sleeping Tesla cuts USB power. You can enter your VIN now and tap your key card in the car later.')]),
+        field('VIN', h('div', { class: 'row' }, carVin, carSaveBtn), 'Found in Controls → Software, or in the Tesla app.'),
+        carOut,
+        h('p', {}, h('a', { href: '#/car' }, 'Pair on the Car page'), ' (takes a minute in the car with a key card).'),
+      ];
+    }
+
+    // ---- Step 5: Review & Finish ----
+    const finishOut = h('div');
+    const finishBtn = h('button', { type: 'button', class: 'btn-primary' }, rerun ? 'Save changes' : 'Save & finish');
+    finishBtn.addEventListener('click', () => busy(finishBtn, finishOut, 'Saving…', async () => {
+      const shouldSave = isDirty() || (a.enabled && hasTarget());
+      if (shouldSave) {
+        await saveAndWait(finishOut);
+      }
+      await request('POST', '/api/setup/finish', {});
+      if (opts.onFinish) setTimeout(opts.onFinish, 1200);
+      return 'All set. Switch back to your home Wi-Fi if you used Glovebox\'s setup network.';
+    }));
+
+    function renderFinishStep() {
+      const drives = enabledDrives();
+      const rows = [];
+      if (wifiState) {
+        rows.push(['Wi-Fi', wifiState.connected
+          ? `${wifiState.ssid}${wifiState.address ? ` (${wifiState.address})` : ''}`
+          : 'Not connected yet']);
+      }
+      rows.push(['Backups', a.enabled
+        ? (hasTarget() ? `${describe(a)}${a.recent ? ' + all driving' : ''}` : 'Enabled (not configured yet)')
+        : 'Off']);
+      rows.push(['Extra drives', drives.length
+        ? drives.map((d) => `${d.name} (${s.drives[d.id].size.replace('G', ' GB').replace('M', ' MB')})`).join(', ')
+        : 'None']);
+      if (car) {
+        rows.push(['Your car', car.paired ? 'Paired (keep-awake active)' : (car.vin ? `VIN ${car.vin} (pair in car later)` : 'Not paired yet')]);
+      }
+      return [
+        h('p', { class: 'wiz-intro' }, 'Review your choices below. You can change any of these later in Settings.'),
+        h('dl', { class: 'wiz-summary' }, rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+        finishOut,
+      ];
+    }
+
+    // ---- Step registry ----
+    const steps = [];
+    if (wifiState) {
+      steps.push({ id: 'wifi', label: 'Wi-Fi', title: 'Connect to Wi-Fi', done: () => Boolean(wifiState?.connected), render: renderWifiStep });
+    }
+    steps.push({ id: 'backups', label: 'Backups', title: 'Set up automatic backups', done: () => !a.enabled || hasTarget(), render: renderBackupStep });
+    steps.push({ id: 'drives', label: 'Extra drives', title: 'Extra USB drives', optional: true, done: () => enabledDrives().length > 0, render: renderDrivesStep });
+    if (car) {
+      steps.push({ id: 'car', label: 'Your car', title: 'Keep your car awake', optional: true, done: () => Boolean(car.paired || car.vin), render: renderCarStep });
+    }
+    steps.push({ id: 'finish', label: 'Finish', title: 'Ready to go', done: () => false, render: renderFinishStep });
+
+    let currentIdx = 0;
+    if (!rerun && wifiState?.connected && steps.length > 1) currentIdx = 1;
+
+    const progressFill = h('span', { style: 'width:0%' });
+    const progressEl = h('div', { class: 'wiz-progress', 'aria-hidden': 'true' }, progressFill);
+    const stepperEl = h('nav', { class: 'wiz-stepper', 'aria-label': 'Setup steps' });
+    const cardEl = h('div', { class: 'wiz-card' });
+
+    function renderStepper() {
+      stepperEl.replaceChildren(...steps.map((st, idx) => {
+        const active = idx === currentIdx;
+        const done = !active && st.done();
+        const btn = h('button', {
+          type: 'button',
+          class: `wiz-pill${active ? ' active' : ''}${done ? ' done' : ''}`,
+          'aria-current': active ? 'step' : null,
+          onclick: () => { currentIdx = idx; renderWizard(); },
+        }, h('span', { class: 'wiz-pill-num' }, done ? '✓' : String(idx + 1)), h('span', { class: 'wiz-pill-label' }, st.label));
+        return btn;
+      }));
+    }
+
+    function renderWizard() {
+      renderStepper();
+      progressFill.style.width = `${((currentIdx + 1) / steps.length) * 100}%`;
+      const st = steps[currentIdx];
+      const isFirst = currentIdx === 0;
+      const isLast = currentIdx === steps.length - 1;
+
+      const backBtn = h('button', {
+        type: 'button',
+        class: 'btn-quiet',
+        disabled: isFirst,
+        onclick: () => { if (currentIdx > 0) { currentIdx--; renderWizard(); } },
+      }, '← Back');
+
+      let nextControl;
+      if (isLast) {
+        nextControl = finishBtn;
+      } else {
+        const nextLabel = st.optional && !st.done() ? 'Skip →' : 'Next →';
+        nextControl = h('button', {
+          type: 'button',
+          class: st.id === 'wifi' && !wifiState?.connected ? '' : 'btn-primary',
+          onclick: () => { currentIdx++; renderWizard(); },
+        }, nextLabel);
+      }
+
+      cardEl.replaceChildren(
+        h('div', { class: 'wiz-card-head' },
+          h('span', { class: 'wiz-kicker' }, `Step ${currentIdx + 1} of ${steps.length}${st.optional ? ' · Optional' : ''}`),
+          h('h3', {}, st.title)),
+        h('div', { class: 'wiz-card-body' }, st.render()),
+        h('div', { class: 'wiz-nav' }, backBtn, nextControl),
+      );
+    }
+
+    root.replaceChildren(
+      h('div', { class: rerun ? 'welcome' : 'welcome hero' },
+        h('div', {},
+          h('h2', {}, rerun ? 'Guided setup' : ['Welcome to Glovebox', h('span', { class: 'dot' }, '.')]),
+          h('p', {}, rerun ? 'Step through or jump to any section.' : 'A few quick steps to automatic backups.')),
+        h('div', { class: 'row' }, rerun ? h('a', { class: 'btn btn-quiet', href: '#/settings' }, 'All settings') : null, skipAll)),
+      progressEl,
+      stepperEl,
+      cardEl,
+    );
+    renderWizard();
   }
 
   window.GloveboxSetup = { mount, wizard };

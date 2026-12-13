@@ -236,8 +236,14 @@ function renderChips() {
   nas.setAttribute('role', 'button');
   nas.tabIndex = 0;
   const run = async () => {
-    await fetch('/api/archive/run', { method: 'POST' });
-    setTimeout(refreshStatus, 1500);
+    nas.classList.add('checking');
+    const prev = nas.lastChild;
+    if (prev && prev.nodeType === 3) prev.textContent = 'Checking…';
+    try {
+      await fetch('/api/archive/run', { method: 'POST' });
+    } finally {
+      setTimeout(() => refreshStatus(true), 1200);
+    }
   };
   nas.addEventListener('click', run);
   nas.addEventListener('keydown', (e) => {
@@ -249,7 +255,7 @@ function renderChips() {
     chips.push(el('a', { class: 'chip live', href: '#/car', title: keepAwakeLine(k) }, el('span', { class: 'dot' }), 'Keeping car awake'));
   }
   const s = status.system?.system;
-  if (s?.wifi_signal_dbm != null) chips.push(chip(`Wi-Fi ${s.wifi_signal_dbm} dBm`, s.wifi_signal_dbm < -75 ? 'warn' : '', 'Pi\'s Wi-Fi signal', true));
+  if (s?.wifi_signal_dbm != null) chips.push(chip(`Wi-Fi ${s.wifi_signal_dbm} dBm`, s.wifi_signal_dbm < -75 ? 'warn' : '', 'Device Wi-Fi signal', true));
   $('#chips').replaceChildren(...chips);
 }
 
@@ -278,7 +284,73 @@ function meter(fraction, cls) {
   return el('div', { class: `meter ${cls || ''}` }, el('span', { style: `width:${Math.max(2, Math.min(100, fraction * 100))}%` }));
 }
 
+function renderOverviewHero() {
+  const host = $('#hero-banner');
+  if (!host) return;
+  const u = usbState();
+  const a = status.archive;
+  const c = status.car;
+  let cls = 'ok';
+  let ico = 'check';
+  let title = 'Glovebox is ready';
+  let sub = 'Plugged in and standing by for recordings.';
+  const actions = [];
+
+  if (driveLocked()) {
+    cls = 'warn'; ico = 'lock';
+    title = 'Drive is locked';
+    sub = 'Waiting for your car over Bluetooth, or unlock manually with your recovery key.';
+    actions.push(el('a', { class: 'btn btn-primary', href: '#/car' }, 'Check car'));
+  } else if (a?.state === 'archiving') {
+    cls = 'live'; ico = 'cloud';
+    title = `Backing up clips (${a.done}/${a.total})`;
+    sub = a.current || `Copying footage to ${a.target}.`;
+  } else if (u.state === 'bad') {
+    cls = 'bad'; ico = 'usb';
+    title = 'Dashcam drive is off';
+    sub = u.detail;
+    actions.push(el('a', { class: 'btn btn-primary', href: '#/settings' }, 'Open Settings'));
+  } else if (u.state === 'ok') {
+    cls = 'ok'; ico = 'usb';
+    title = 'Connected & recording';
+    sub = a
+      ? (a.state === 'home' ? `At home · synced to ${a.target}` : `Away from home · will sync to ${a.target} when parked`)
+      : 'Recording locally · set up a NAS or cloud target for automatic backups.';
+  } else {
+    cls = 'warn'; ico = 'usb';
+    title = 'Waiting for car';
+    sub = 'Dashcam drive is ready over USB. Plug into your Tesla glovebox port to start recording.';
+  }
+
+  if (a && a.state !== 'archiving') {
+    const runBtn = el('button', { type: 'button', class: 'btn' }, 'Back up now');
+    runBtn.addEventListener('click', async () => {
+      runBtn.disabled = true;
+      runBtn.textContent = 'Checking…';
+      try { await fetch('/api/archive/run', { method: 'POST' }); } finally {
+        setTimeout(() => refreshStatus(true), 1200);
+      }
+    });
+    actions.push(runBtn);
+  } else if (!a) {
+    actions.push(el('a', { class: 'btn btn-primary', href: '#/welcome' }, 'Guided setup'));
+  }
+  if (c && !c.paired) {
+    actions.push(el('a', { class: 'btn btn-quiet', href: '#/car' }, 'Pair car'));
+  }
+
+  host.className = `hero-banner ${cls}`;
+  host.replaceChildren(
+    el('div', { class: 'hero-left' },
+      el('div', { class: 'hero-orb' }, icon(ico)),
+      el('div', {},
+        el('h2', { class: 'hero-title' }, title),
+        el('p', { class: 'hero-sub' }, sub))),
+    actions.length ? el('div', { class: 'hero-actions' }, ...actions) : '');
+}
+
 function renderOverviewStats() {
+  renderOverviewHero();
   const box = $('#stats');
   if (!box) return;
   const cards = [];
@@ -374,7 +446,11 @@ function renderOverviewStats() {
 }
 
 async function showOverview() {
-  page('overview', 'Overview', el('div', { id: 'stats', class: 'stats' }), el('div', { id: 'latest' }));
+  page('overview', 'Overview',
+    el('section', { id: 'hero-banner', class: 'hero-banner' }),
+    el('div', { id: 'latest' }),
+    el('div', { class: 'section-head' }, el('h2', {}, 'System & storage'), el('a', { href: '#/settings' }, 'Settings →')),
+    el('div', { id: 'stats', class: 'stats' }));
   renderOverviewStats();
   const [sentry, saved, recent] = await Promise.allSettled([
     api('/api/events?kind=sentry'), api('/api/events?kind=saved'), api('/api/recent')]);
@@ -707,6 +783,22 @@ const player = {
     $('#play').addEventListener('click', () => (this.playing ? this.pause() : this.play()));
     $('#prev').addEventListener('click', () => this.i > 0 && this.load(this.i - 1, this.playing));
     $('#next').addEventListener('click', () => this.i + 1 < this.clips.length && this.load(this.i + 1, this.playing));
+    $('#skip-back')?.addEventListener('click', () => { this.bumpChrome(); this.seek(this.position() - 5); });
+    $('#skip-fwd')?.addEventListener('click', () => { this.bumpChrome(); this.seek(this.position() + 5); });
+    const viewerEl = $('.cinema-viewer');
+    const hudToggle = $('#viewer-hud-toggle');
+    this.hudHidden = false;
+    this.chromeHidden = false;
+    hudToggle?.addEventListener('click', () => {
+      this.hudHidden = !this.hudHidden;
+      viewerEl?.classList.toggle('hud-hidden', this.hudHidden);
+      hudToggle.setAttribute('aria-pressed', String(!this.hudHidden));
+      this.bumpChrome();
+    });
+    const wake = () => this.bumpChrome();
+    viewerEl?.addEventListener('pointermove', wake);
+    viewerEl?.addEventListener('pointerdown', wake);
+    viewerEl?.addEventListener('touchstart', wake, { passive: true });
     const quality = $('#quality');
     quality.value = this.lowBandwidth ? 'low' : 'full';
     quality.addEventListener('change', () => this.setLowBandwidth(quality.value === 'low'));
@@ -718,13 +810,45 @@ const player = {
     // The timeline is real time: a drive can include clips shorter than a
     // minute (the pieces a Saved clip was cut from).
     const first = carTime(clips[0].start).getTime();
+    this.firstMs = first;
     this.offsets = clips.map((c) => (carTime(c.start).getTime() - first) / 1000);
     this.duration = this.offsets[this.offsets.length - 1] + 60;
     const scrub = $('#scrub');
+    const scrubTip = $('#scrub-tip');
+    const scrubTicks = $('#scrub-ticks');
+    if (scrubTicks && this.duration > 0) {
+      scrubTicks.replaceChildren(...this.offsets.slice(1).map((off) => el('span', {
+        class: 'scrub-tick', style: `left:${(off / this.duration) * 100}%`,
+      })));
+    }
     scrub.max = this.duration;
     scrub.value = this.offsets[start];
-    scrub.addEventListener('input', () => { this.scrubbing = true; });
-    scrub.addEventListener('change', () => { this.scrubbing = false; this.seek(Number(scrub.value)); });
+    scrub.style.setProperty('--scrub-pct', `${(this.offsets[start] / Math.max(this.duration, 1)) * 100}%`);
+    scrub.addEventListener('input', () => {
+      this.scrubbing = true;
+      this.bumpChrome();
+      const val = Number(scrub.value);
+      scrub.style.setProperty('--scrub-pct', `${(val / Math.max(this.duration, 1)) * 100}%`);
+      if (scrubTip) {
+        scrubTip.textContent = fmtClock(new Date(first + val * 1000));
+        scrubTip.style.left = `${(val / Math.max(this.duration, 1)) * 100}%`;
+        scrubTip.classList.add('show');
+      }
+    });
+    scrub.addEventListener('change', () => {
+      this.scrubbing = false;
+      scrubTip?.classList.remove('show');
+      this.seek(Number(scrub.value));
+    });
+    scrub.addEventListener('pointermove', (e) => {
+      if (!scrubTip || this.duration <= 0) return;
+      const rect = scrub.getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(rect.width, 1)));
+      scrubTip.textContent = fmtClock(new Date(first + frac * this.duration * 1000));
+      scrubTip.style.left = `${frac * 100}%`;
+      scrubTip.classList.add('show');
+    });
+    scrub.addEventListener('pointerleave', () => { if (!this.scrubbing) scrubTip?.classList.remove('show'); });
     this.load(start, false);
   },
 
@@ -821,9 +945,31 @@ const player = {
     for (const v of Object.values(this.videos)) v.preload = active.includes(v) ? 'auto' : 'metadata';
   },
 
+  bumpChrome() {
+    const viewerEl = $('.cinema-viewer');
+    if (!viewerEl) return;
+    if (this.chromeHidden) {
+      this.chromeHidden = false;
+      viewerEl.classList.remove('chrome-hidden');
+      this.drawThumbnails(true);
+    }
+    clearTimeout(this.chromeTimer);
+    if (!this.playing || this.scrubbing || !$('#viewer-details')?.hidden) return;
+    this.chromeTimer = setTimeout(() => {
+      if (!this.playing || this.scrubbing || !$('#viewer-details')?.hidden) return;
+      if ($('.cinema-viewer .controls:hover, .cinema-viewer .viewer-rail:hover, .cinema-viewer .viewer-actions:hover')) {
+        this.bumpChrome();
+        return;
+      }
+      this.chromeHidden = true;
+      viewerEl.classList.add('chrome-hidden');
+    }, 2500);
+  },
+
   play() {
     this.playing = true;
     this.setPlayIcon('pause');
+    this.bumpChrome();
     const active = this.active();
     for (const v of Object.values(this.videos)) if (!active.includes(v)) v.pause();
     for (const v of active) {
@@ -843,6 +989,7 @@ const player = {
   pause() {
     this.playing = false;
     this.setPlayIcon('play');
+    this.bumpChrome();
     for (const v of Object.values(this.videos)) v.pause();
   },
 
@@ -851,6 +998,9 @@ const player = {
     this.telemetryController?.abort();
     this.telemetrySamples = [];
     clearTimeout(this.telemetryHoldTimer);
+    clearTimeout(this.chromeTimer);
+    this.chromeHidden = false;
+    $('.cinema-viewer')?.classList.remove('chrome-hidden');
     this.telemetryHold = false;
     this.playing = false;
     for (const v of Object.values(this.spares || {})) this.finishHandOver(v);
@@ -886,7 +1036,14 @@ const player = {
       }
     }
     if (v.duration - v.currentTime < 20) this.prepareNext();
-    if (!this.scrubbing) $('#scrub').value = this.offsets[this.i] + v.currentTime;
+    if (!this.scrubbing) {
+      const pos = this.offsets[this.i] + v.currentTime;
+      const scrub = $('#scrub');
+      if (scrub) {
+        scrub.value = pos;
+        if (this.duration > 0) scrub.style.setProperty('--scrub-pct', `${Math.max(0, Math.min(100, (pos / this.duration) * 100))}%`);
+      }
+    }
     // Frame callbacks keep the clock and HUD in step with the picture, but
     // some browsers stop sending them (a hidden or throttled video): then
     // the regular time updates keep the clock moving.
@@ -982,6 +1139,11 @@ const player = {
   updateClock(offset) {
     const clip = this.clips[this.i];
     if (clip) {
+      if (!this.scrubbing && this.duration > 0) {
+        const scrub = $('#scrub');
+        const pos = (this.offsets?.[this.i] || 0) + offset;
+        if (scrub) scrub.style.setProperty('--scrub-pct', `${Math.max(0, Math.min(100, (pos / this.duration) * 100))}%`);
+      }
       const date = new Date(carTime(clip.start).getTime() + offset * 1000);
       const second = Math.floor(date.getTime() / 1000);
       if (this.clockSecond !== second) {
@@ -1028,7 +1190,7 @@ const player = {
   },
 
   drawThumbnails(force = false) {
-    if (!force && performance.now() - this.lastThumbnailDraw < 250) return;
+    if (!force && (this.chromeHidden || this.scrubbing || performance.now() - this.lastThumbnailDraw < 250)) return;
     this.lastThumbnailDraw = performance.now();
     const mosaic = this.thumbnailCanvases?.grid;
     const grid = mosaic?.getContext('2d');
@@ -1238,7 +1400,8 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === ']' && player.i + 1 < player.clips.length) { e.preventDefault(); player.load(player.i + 1, player.playing); }
   else if (key === 'g') { e.preventDefault(); player.focus(player.selectedCamera === 'grid' ? (player.cams.includes('front') ? 'front' : player.cams[0]) : 'grid'); }
   else if (key === 'f') { e.preventDefault(); $('#viewer-fullscreen')?.click(); }
-  else if (key === 'i') { e.preventDefault(); $('#viewer-info')?.click(); }
+  else if (key === 'i') { e.preventDefault(); player.bumpChrome(); $('#viewer-info')?.click(); }
+  else if (key === 'h') { e.preventDefault(); $('#viewer-hud-toggle')?.click(); }
   else if (key === 'u') { e.preventDefault(); $('#hud-unit')?.click(); }
   else if (e.key >= '1' && e.key <= '6') {
     const cam = player.cams[Number(e.key) - 1];
@@ -2167,7 +2330,7 @@ function mountUpdate(box) {
 }
 
 function showWelcome() {
-  const box = el('div', { class: 'setup-page' });
+  const box = el('div', { class: 'setup-page wizard-shell' });
   page('settings', 'Guided setup', box);
   window.GloveboxSetup.wizard(box, { onFinish: () => { location.hash = '#/'; refreshStatus(); } });
 }

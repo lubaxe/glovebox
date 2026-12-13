@@ -78,7 +78,7 @@ jobs:
           - **Image:** \`$img_file\` (${size_mb} MB compressed)
           - **Base:** \`radxa-build/radxa-a733\` \`$radxa_tag\` (\`$radxa_img\`), upgraded to latest Debian Trixie + Radxa APT packages
           - **Binaries:** compiled with \`GOARM64=v8.2\` (ARMv8.2 LSE atomics + hardware AES/SHA)
-          - **Pre-configured:** \`max_power_ma = 500\`, SMB 3.1.1 (\`parallel = 8\`), Wi-Fi powersave off, volatile \`journald\`, TCP BBR, zram swap, and unexpanded rootfs so Glovebox creates a dedicated XFS \`/backingfiles\` partition on first boot.
+          - **Pre-configured:** hostname \`glovebox\` (\`glovebox.local:8080\`), \`max_power_ma = 500\`, SMB 3.1.1 (\`parallel = 2\`), AIC8800D80 + NetworkManager Wi-Fi powersave off, \`ap0\` udev link rule, volatile \`journald\`, tuned TCP buffers, zram swap, and unexpanded rootfs so Glovebox creates a dedicated XFS \`/backingfiles\` partition on first boot.
 
           ### Flash & Boot
           1. Flash \`$img_file\` to a microSD card using Raspberry Pi Imager (Use custom) or balenaEtcher.

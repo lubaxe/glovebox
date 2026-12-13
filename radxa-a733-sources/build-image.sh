@@ -156,21 +156,46 @@ sudo install -m 644 "$REPO_ROOT/deploy/glovebox.service" "$mnt/etc/systemd/syste
 sudo install -d -m 700 "$mnt/etc/glovebox"
 sudo install -m 600 "$SRC/files/glovebox.toml" "$mnt/etc/glovebox/glovebox.toml"
 
+# Set the default hostname to "glovebox" so the device shows up as glovebox on
+# the router (DHCP), mDNS (glovebox.local), and in the web UI. Using a non-generic
+# hostname also prevents Radxa's first-boot update_generic_hostname from renaming it.
+printf 'glovebox\n' | sudo tee "$mnt/etc/hostname" > /dev/null
+if [ -f "$mnt/etc/hosts" ]; then
+  if grep -q '^127\.0\.1\.1' "$mnt/etc/hosts"; then
+    sudo sed -i -E 's/^127\.0\.1\.1[[:space:]].*/127.0.1.1\tglovebox/' "$mnt/etc/hosts"
+  else
+    printf '127.0.1.1\tglovebox\n' | sudo tee -a "$mnt/etc/hosts" > /dev/null
+  fi
+fi
+
 # Disable Wi-Fi power saving for steady Wi-Fi 6 backup throughput.
 sudo install -d "$mnt/etc/NetworkManager/conf.d"
 printf '[connection]\nwifi.powersave = 2\n' | sudo tee "$mnt/etc/NetworkManager/conf.d/50-glovebox-wifi-powersave.conf" > /dev/null
+
+# Disable AIC8800D80 driver-level power saving (nearly doubles sustained
+# upload throughput on Cubie A7Z).
+sudo install -d "$mnt/etc/modprobe.d"
+printf 'options aic8800_fdrv_usb ps_on=0 dpsm=0 uapsd_timeout=0\noptions aic8800_fdrv ps_on=0 dpsm=0 uapsd_timeout=0\n' | sudo tee "$mnt/etc/modprobe.d/99-glovebox-aic8800.conf" > /dev/null
+
+# Prevent systemd-udevd from renaming Glovebox's virtual ap0 interface to wlx<mac>.
+sudo install -d "$mnt/etc/systemd/network"
+printf '[Match]\nOriginalName=ap0\n\n[Link]\nName=ap0\n' | sudo tee "$mnt/etc/systemd/network/10-glovebox-ap0.link" > /dev/null
 
 # Keep journald logs in RAM to reduce SD wear and survive sudden power cuts.
 sudo install -d "$mnt/etc/systemd/journald.conf.d"
 printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=20M\n' | sudo tee "$mnt/etc/systemd/journald.conf.d/50-glovebox.conf" > /dev/null
 
-# TCP BBR + larger socket buffers for Wi-Fi 6 garage backups.
+# Larger TCP socket buffers and steady pacing for Wi-Fi 6 garage backups.
+# (Radxa's 6.6 aw2511 kernel ships reno/cubic without tcp_bbr.)
 sudo install -d "$mnt/etc/sysctl.d"
 cat << 'EOF' | sudo tee "$mnt/etc/sysctl.d/99-glovebox.conf" > /dev/null
-net.core.default_qdisc = fq
-net.ipv4.tcp_congestion_control = bbr
+net.core.default_qdisc = fq_codel
 net.core.rmem_max = 8388608
 net.core.wmem_max = 8388608
+net.ipv4.tcp_rmem = 4096 131072 8388608
+net.ipv4.tcp_wmem = 4096 131072 8388608
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_mtu_probing = 1
 EOF
 
 # Keep rootfs at its built size so Glovebox creates /backingfiles in the

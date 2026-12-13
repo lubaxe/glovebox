@@ -1,6 +1,7 @@
 package provision
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -108,28 +109,40 @@ func (b *Backingfiles) create(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("reading partition table of %s: %w", disk, err)
 	}
+	if idx := bytes.IndexByte(out, '{'); idx >= 0 {
+		out = out[idx:]
+	}
 	var pt partitionTable
 	if err := json.Unmarshal(out, &pt); err != nil {
 		return "", fmt.Errorf("parsing partition table of %s: %w", disk, err)
 	}
 	t := pt.PartitionTable
-	if t.Label != "dos" {
-		return "", fmt.Errorf("%s has a %q partition table; expected the image's MBR (dos)", disk, t.Label)
+	var maxBaseParts int
+	var linuxType string
+	switch t.Label {
+	case "dos":
+		maxBaseParts = 2
+		linuxType = "83"
+	case "gpt":
+		maxBaseParts = 3
+		linuxType = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+	default:
+		return "", fmt.Errorf("%s has a %q partition table; expected MBR (dos) or GPT (gpt)", disk, t.Label)
 	}
 	sector := t.SectorSize
 	if sector == 0 {
 		sector = 512
 	}
-	// A third partition with no filesystem is ours from a start that was
-	// cut short before mkfs finished (power loss, service restart).
-	if n := len(t.Partitions); n == 3 {
+	// A trailing Linux partition with no filesystem is ours from a start that
+	// was cut short before mkfs finished (power loss, service restart).
+	if n := len(t.Partitions); n == maxBaseParts+1 {
 		last := t.Partitions[n-1]
 		part := partitionNode(disk, n)
-		if last.Type == "83" && last.Size*sector >= b.MinSize && !b.hasFilesystem(ctx, part) {
+		if strings.EqualFold(last.Type, linuxType) && last.Size*sector >= b.MinSize && !b.hasFilesystem(ctx, part) {
 			return part, b.format(ctx, part)
 		}
 	}
-	if len(t.Partitions) >= 3 {
+	if len(t.Partitions) > maxBaseParts {
 		return "", fmt.Errorf("%s already has %d partitions and none is labelled %s", disk, len(t.Partitions), b.label())
 	}
 	var end int64 // first sector after the last partition
@@ -142,7 +155,11 @@ func (b *Backingfiles) create(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if free := (size - start) * sector; free < b.MinSize {
+	usable := size
+	if t.Label == "gpt" {
+		usable -= 33 // backup GPT header + partition array at end of disk
+	}
+	if free := (usable - start) * sector; free < b.MinSize {
 		return "", fmt.Errorf("only %d MiB free after the last partition of %s; need at least %d MiB",
 			max(free, 0)>>20, disk, b.MinSize>>20)
 	}
@@ -151,8 +168,8 @@ func (b *Backingfiles) create(ctx context.Context) (string, error) {
 	if !ok {
 		return "", errors.New("runner can't feed sfdisk its script")
 	}
-	// start given, no size: use the rest of the disk; type 83 = Linux
-	script := fmt.Sprintf("start=%d, type=83\n", start)
+	// start given, no size: use the rest of the disk
+	script := fmt.Sprintf("start=%d, type=%s\n", start, linuxType)
 	if _, err := ir.RunInput(ctx, script, "sfdisk", "--append", "--no-reread", "--no-tell-kernel", disk); err != nil {
 		return "", fmt.Errorf("adding partition to %s: %w", disk, err)
 	}

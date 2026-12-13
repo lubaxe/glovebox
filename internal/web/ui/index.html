@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#101319" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f4f6f9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0a0c10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f5f7fa" media="(prefers-color-scheme: light)">
   <title>Glovebox</title>
   <link rel="icon" type="image/svg+xml" href="logo.svg">
   <link rel="stylesheet" href="style.css">
@@ -80,6 +80,7 @@
           <span id="hud-status" class="hud-status">Reading recorded telemetry…</span>
         </div>
         <div class="viewer-actions">
+          <button id="viewer-hud-toggle" type="button" class="icon-btn" aria-label="Toggle telemetry HUD" aria-pressed="true" title="Toggle telemetry HUD (h)"><svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/></svg></button>
           <button id="viewer-info" type="button" class="icon-btn" aria-label="Clip details and telemetry" aria-controls="viewer-details" aria-expanded="false" title="Clip details and telemetry (i)"><svg><use href="#i-gear"/></svg></button>
           <button id="viewer-fullscreen" type="button" class="icon-btn" aria-label="Enter fullscreen" title="Enter fullscreen (f)"><svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5"/></svg></button>
           <a id="viewer-download" class="icon-btn" aria-label="Download selected camera" title="Download selected camera"><svg><use href="#i-download"/></svg></a>
@@ -93,12 +94,18 @@
         </aside>
         <div class="controls">
           <button class="icon-btn" id="prev" type="button" title="Previous minute ([)" aria-label="Previous minute"><svg><use href="#i-prev"/></svg></button>
+          <button class="icon-btn skip-btn" id="skip-back" type="button" title="Back 5 seconds (←)" aria-label="Back 5 seconds">-5s</button>
           <button class="play-btn" id="play" type="button" title="Play / pause (space or k)" aria-label="Play"><svg><use href="#i-play"/></svg></button>
+          <button class="icon-btn skip-btn" id="skip-fwd" type="button" title="Forward 5 seconds (→)" aria-label="Forward 5 seconds">+5s</button>
           <button class="icon-btn" id="next" type="button" title="Next minute (])" aria-label="Next minute"><svg><use href="#i-next"/></svg></button>
           <span id="clock" class="clock">--:--:--</span>
-          <input id="scrub" type="range" min="0" max="0" step="0.1" value="0" aria-label="Position">
+          <div class="scrub-wrap">
+            <div id="scrub-ticks" class="scrub-ticks" aria-hidden="true"></div>
+            <input id="scrub" type="range" min="0" max="0" step="0.1" value="0" aria-label="Position">
+            <span id="scrub-tip" class="scrub-tip" aria-hidden="true"></span>
+          </div>
           <select id="quality" aria-label="Video quality" title="Low: keyframes only, for weak Wi-Fi"><option value="full">Full</option><option value="low">Low data</option></select>
-          <select id="speed" aria-label="Playback speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select>
+          <select id="speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select>
         </div>
       </div>
       <div id="camera-rail" class="viewer-rail" role="toolbar" aria-label="Camera views"></div>

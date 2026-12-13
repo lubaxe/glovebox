@@ -25,6 +25,9 @@ type fakeDisk struct {
 	// what blkid -p finds on it ("" for nothing)
 	p3Size int64
 	p3FS   string
+	// sfdiskPrefix is optional warning text printed before the JSON (e.g.
+	// GPT PMBR size mismatch when a smaller image is flashed to a larger card).
+	sfdiskPrefix string
 }
 
 func (f *fakeDisk) run(cmd string) ([]byte, error) {
@@ -46,14 +49,25 @@ func (f *fakeDisk) run(cmd string) ([]byte, error) {
 		return []byte(f.p3FS + "\n"), nil
 	case strings.HasPrefix(cmd, "sfdisk --json"):
 		p3 := max(f.p3Size, 1000)
-		parts := []string{
-			`{"node":"p1","start":16384,"size":1048576,"type":"c"}`,
-			`{"node":"p2","start":1064960,"size":4194304,"type":"83"}`,
-			fmt.Sprintf(`{"node":"p3","start":5259264,"size":%d,"type":"83"}`, p3),
-			`{"node":"p4","start":5260264,"size":1000,"type":"83"}`,
-		}[:f.parts]
-		return []byte(fmt.Sprintf(`{"partitiontable":{"label":%q,"sectorsize":512,"partitions":[%s]}}`,
-			f.label, strings.Join(parts, ","))), nil
+		var parts []string
+		if f.label == "gpt" {
+			parts = []string{
+				`{"node":"p1","start":32768,"size":32768,"type":"EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"}`,
+				`{"node":"p2","start":65536,"size":614400,"type":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B"}`,
+				`{"node":"p3","start":679936,"size":11808097,"type":"0FC63DAF-8483-4772-8E79-3D69D8477DE4"}`,
+				fmt.Sprintf(`{"node":"p4","start":12488704,"size":%d,"type":"0FC63DAF-8483-4772-8E79-3D69D8477DE4"}`, p3),
+				`{"node":"p5","start":12490752,"size":1000,"type":"0FC63DAF-8483-4772-8E79-3D69D8477DE4"}`,
+			}[:f.parts]
+		} else {
+			parts = []string{
+				`{"node":"p1","start":16384,"size":1048576,"type":"c"}`,
+				`{"node":"p2","start":1064960,"size":4194304,"type":"83"}`,
+				fmt.Sprintf(`{"node":"p3","start":5259264,"size":%d,"type":"83"}`, p3),
+				`{"node":"p4","start":5260264,"size":1000,"type":"83"}`,
+			}[:f.parts]
+		}
+		return []byte(fmt.Sprintf(`%s{"partitiontable":{"label":%q,"sectorsize":512,"partitions":[%s]}}`,
+			f.sfdiskPrefix, f.label, strings.Join(parts, ","))), nil
 	case strings.HasPrefix(cmd, "blockdev --getsize64"):
 		return []byte(fmt.Sprint(f.size)), nil
 	case strings.HasPrefix(cmd, "partx --add"):
@@ -169,13 +183,59 @@ func TestBackingfilesFormatsLeftoverPartition(t *testing.T) {
 	}
 }
 
+func TestBackingfilesCreatesGPTPartition(t *testing.T) {
+	f := &fakeDisk{
+		label:        "gpt",
+		parts:        3,
+		size:         64 << 30,
+		sfdiskPrefix: "GPT PMBR size mismatch (12488065 != 123473919) will be corrected by write.\n",
+	}
+	b, r := newBackingfiles(t, f)
+	created, err := b.Ensure(context.Background())
+	if err != nil || !created {
+		t.Fatalf("created=%v err=%v", created, err)
+	}
+	// p3 ends at 679936+11808097 = 12488033; 1 MiB aligned = 12488704
+	script := r.Inputs["sfdisk --append --no-reread --no-tell-kernel "+f.disk]
+	if script != "start=12488704, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n" {
+		t.Errorf("sfdisk script = %q", script)
+	}
+	part := f.disk + "p4"
+	cmds := strings.Join(r.Commands(), "\n")
+	for _, want := range []string{
+		"partx --add --nr 4 " + f.disk,
+		"mkfs.xfs -f -K -m reflink=1 -L backingfiles " + part,
+		"mount -t xfs -o noatime " + part + " " + b.Mountpoint,
+	} {
+		if !strings.Contains(cmds, want) {
+			t.Errorf("missing %q in:\n%s", want, cmds)
+		}
+	}
+}
+
+func TestBackingfilesFormatsLeftoverGPTPartition(t *testing.T) {
+	f := &fakeDisk{label: "gpt", parts: 4, size: 64 << 30, p3Size: 100 << 21}
+	b, r := newBackingfiles(t, f)
+	created, err := b.Ensure(context.Background())
+	if err != nil || !created {
+		t.Fatalf("created=%v err=%v", created, err)
+	}
+	cmds := strings.Join(r.Commands(), "\n")
+	if strings.Contains(cmds, "sfdisk --append") || !strings.Contains(cmds, "mkfs.xfs -f -K -m reflink=1 -L backingfiles "+f.disk+"p4") {
+		t.Errorf("commands:\n%s", cmds)
+	}
+}
+
 func TestBackingfilesRefusals(t *testing.T) {
 	for name, f := range map[string]*fakeDisk{
-		"gpt disk":            {label: "gpt", parts: 2, size: 64 << 30},
-		"four partitions":     {label: "dos", parts: 4, size: 64 << 30},
-		"no room":             {label: "dos", parts: 2, size: 4 << 30},
-		"p3 has a filesystem": {label: "dos", parts: 3, size: 64 << 30, p3Size: 100 << 21, p3FS: "ext4"},
-		"p3 too small":        {label: "dos", parts: 3, size: 64 << 30},
+		"unsupported label":       {label: "sun", parts: 2, size: 64 << 30},
+		"four partitions":         {label: "dos", parts: 4, size: 64 << 30},
+		"gpt five partitions":     {label: "gpt", parts: 5, size: 64 << 30},
+		"no room":                 {label: "dos", parts: 2, size: 4 << 30},
+		"p3 has a filesystem":     {label: "dos", parts: 3, size: 64 << 30, p3Size: 100 << 21, p3FS: "ext4"},
+		"p3 too small":            {label: "dos", parts: 3, size: 64 << 30},
+		"gpt p4 has a filesystem": {label: "gpt", parts: 4, size: 64 << 30, p3Size: 100 << 21, p3FS: "ext4"},
+		"gpt p4 too small":        {label: "gpt", parts: 4, size: 64 << 30},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, r := newBackingfiles(t, f)

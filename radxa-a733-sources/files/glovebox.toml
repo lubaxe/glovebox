@@ -9,5 +9,5 @@ max_power_ma = 500
 [archive.smb]
 # Empty negotiates SMB 3.1.1 — fast on Cubie A7Z thanks to ARMv8.2 AES/SHA.
 version = ""
-# Saturate 5 GHz Wi-Fi 6.
-parallel = 8
+# Keep concurrency low (2) to avoid AIC8800D80 USB 2.0 TX queue contention/retransmits.
+parallel = 2
