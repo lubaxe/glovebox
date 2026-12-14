@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/lubaxe/glovebox/internal/loopdev"
 	"github.com/lubaxe/glovebox/internal/system"
@@ -143,6 +144,17 @@ func MaintainDiskImage(ctx context.Context, r system.Runner, path string, work f
 // whether anything was fixed.
 func Fsck(ctx context.Context, r system.Runner, part string) (repaired bool, err error) {
 	_, err = r.Run(ctx, "fsck", part, "--", "-p")
+	// Right after losetup --partscan on a freshly booted system, udev/blkid's
+	// cache may not know the new loop partition yet, causing util-linux fsck to
+	// fall back to fsck.ext2 (exit 8). Probe the partition directly and retry
+	// with -t <fstype> when that happens.
+	if system.ExitCode(err) == 8 && strings.Contains(err.Error(), "fsck.ext2") {
+		if out, berr := r.Run(ctx, "blkid", "-p", "-o", "value", "-s", "TYPE", part); berr == nil {
+			if fstype := strings.TrimSpace(string(out)); fstype != "" && fstype != "ext2" {
+				_, err = r.Run(ctx, "fsck", "-t", fstype, part, "--", "-p")
+			}
+		}
+	}
 	switch system.ExitCode(err) {
 	case -1:
 		if err != nil {

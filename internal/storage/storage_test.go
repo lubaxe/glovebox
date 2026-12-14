@@ -75,6 +75,26 @@ func TestFsckExitCodes(t *testing.T) {
 	}
 }
 
+func TestFsckExt2FallbackRetriesWithBlkidType(t *testing.T) {
+	r := &system.FakeRunner{Handler: func(cmd string) ([]byte, error) {
+		switch cmd {
+		case "fsck /dev/loop0p1 -- -p":
+			return nil, &system.CmdError{Cmd: cmd, ExitCode: 8, Output: "fsck.ext2: Bad magic number\n/dev/loop0p1 contains a exfat file system"}
+		case "blkid -p -o value -s TYPE /dev/loop0p1":
+			return []byte("exfat\n"), nil
+		case "fsck -t exfat /dev/loop0p1 -- -p":
+			return nil, &system.CmdError{Cmd: cmd, ExitCode: 1}
+		default:
+			t.Fatalf("unexpected command: %s", cmd)
+			return nil, nil
+		}
+	}}
+	repaired, err := Fsck(context.Background(), r, "/dev/loop0p1")
+	if err != nil || !repaired {
+		t.Fatalf("repaired=%v err=%v, want true/nil", repaired, err)
+	}
+}
+
 func TestCreateDiskImageRefusesExisting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cam_disk.bin")
 	if err := os.WriteFile(path, []byte("keep me"), 0o644); err != nil {
