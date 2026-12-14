@@ -231,6 +231,26 @@ apt-get install -y -q --no-install-recommends \
 apt-get purge -y -q cloud-initramfs-growroot || true
 update-initramfs -u -k all || true
 
+# Build xts + dm-crypt kernel modules if Radxa's kernel lacks CONFIG_DM_CRYPT
+# so LUKS2 drive encryption works out of the box on Cubie A7Z.
+kver=$(ls /lib/modules | sort -V | tail -n 1)
+if [ -n "$kver" ] && [ -d "/lib/modules/$kver/build" ] && ! find "/lib/modules/$kver" -name 'dm-crypt.ko*' | grep -q .; then
+  kbase="${kver%%-*}"
+  echo "Building xts + dm-crypt modules for kernel $kver (upstream v$kbase)"
+  mkdir -p /tmp/dmcrypt_build
+  curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/md/dm-crypt.c?h=v$kbase" -o /tmp/dmcrypt_build/dm-crypt.c
+  curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/md/dm-audit.h?h=v$kbase" -o /tmp/dmcrypt_build/dm-audit.h
+  curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/crypto/xts.c?h=v$kbase" -o /tmp/dmcrypt_build/xts.c
+  printf 'obj-m += xts.o dm-crypt.o\n' > /tmp/dmcrypt_build/Makefile
+  make -C "/lib/modules/$kver/build" M=/tmp/dmcrypt_build -j"$(nproc)"
+  xz --check=crc32 -f /tmp/dmcrypt_build/xts.ko /tmp/dmcrypt_build/dm-crypt.ko
+  install -d "/lib/modules/$kver/updates/glovebox"
+  install -m 0644 /tmp/dmcrypt_build/xts.ko.xz /tmp/dmcrypt_build/dm-crypt.ko.xz "/lib/modules/$kver/updates/glovebox/"
+  depmod -a "$kver"
+  printf 'xts\ndm-crypt\n' > /etc/modules-load.d/glovebox-crypt.conf
+  rm -rf /tmp/dmcrypt_build
+fi
+
 # Configure zram (50% of 1 GB RAM with zstd, zero SD swap wear).
 if [ -f /etc/default/zramswap ]; then
   sed -i -E 's/^#?ALGO=.*/ALGO=zstd/; s/^#?PERCENT=.*/PERCENT=50/' /etc/default/zramswap

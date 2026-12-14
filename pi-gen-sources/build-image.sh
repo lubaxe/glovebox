@@ -52,6 +52,10 @@ then
 fi
 git -C "$WORKDIR/vehicle-command" fetch -q origin
 git -C "$WORKDIR/vehicle-command" checkout -q "$VEHICLE_COMMAND"
+# Use ScanningFilterPolicy=0 (accept all) instead of 2 so controllers like the
+# Cubie A7Z's AIC8800D80 accept active LE scan parameters and receive SCAN_RSP.
+sed -i -E 's/ScanningFilterPolicy:[[:space:]]*2,/ScanningFilterPolicy: 0,/' \
+  "$WORKDIR/vehicle-command/pkg/connector/ble/device_linux.go"
 (cd "$WORKDIR/vehicle-command" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$WORKDIR/tesla-control" ./cmd/tesla-control)
 
 cd "$WORKDIR"
