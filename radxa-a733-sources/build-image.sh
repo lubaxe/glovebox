@@ -49,6 +49,11 @@ if [ ! -d "$WORKDIR/vehicle-command" ]; then
 fi
 git -C "$WORKDIR/vehicle-command" fetch -q origin
 git -C "$WORKDIR/vehicle-command" checkout -q "$VEHICLE_COMMAND"
+# AIC8800D80's legacy LE Set Scan Parameters rejects ScanningFilterPolicy=2
+# (0x12 Invalid HCI Command Parameters), leaving the radio in passive scan mode
+# where it never requests the Tesla's SCAN_RSP beacon name. Use 0 (accept all).
+sed -i -E 's/ScanningFilterPolicy:[[:space:]]*2,/ScanningFilterPolicy: 0,/' \
+  "$WORKDIR/vehicle-command/pkg/connector/ble/device_linux.go"
 (
   cd "$WORKDIR/vehicle-command"
   GOOS=linux GOARCH=arm64 GOARM64=v8.2 CGO_ENABLED=0 \
