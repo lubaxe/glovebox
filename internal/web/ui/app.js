@@ -1965,25 +1965,25 @@ function mountStorage(box) {
     const out = [];
     if (c.known) {
       out.push(
-        { key: 'recent', label: 'Car recordings', bytes: c.recent + c.other, tip: 'The car\'s own last hour.' },
-        { key: 'sentry', label: 'Sentry', bytes: c.sentry },
-        { key: 'saved', label: 'Saved', bytes: c.saved },
-        { key: 'carfree', label: 'Car free space', bytes: Math.max(0, c.size - c.recent - c.other - c.sentry - c.saved),
-          tip: 'Empty to the car, but it records over all of it, so Glovebox can\'t use it.' });
+        { key: 'recent', label: 'Tesla recent loop', bytes: c.recent + c.other, tip: 'The car\'s own rolling 1-hour dashcam loop.' },
+        { key: 'sentry', label: 'Sentry events', bytes: c.sentry },
+        { key: 'saved', label: 'Saved clips', bytes: c.saved },
+        { key: 'carfree', label: 'Tesla USB free space', bytes: Math.max(0, c.size - c.recent - c.other - c.sentry - c.saved),
+          tip: 'Reserved for your Tesla\'s own USB drive (Sentry & Saved clips). Glovebox cannot use this space for extended history.' });
     } else {
-      out.push({ key: 'recent', label: 'Car drive', bytes: c.size });
+      out.push({ key: 'recent', label: 'Tesla USB drive', bytes: c.size });
     }
     for (const x of st.extras) out.push({ key: 'extras', label: extraName(x), bytes: x.size });
     // kept clips only cost space once the car has recorded over its own copy
     const onCard = Math.min(k.bytes, st.outside);
     const pending = k.minutes - k.archived_minutes;
-    out.push({ key: 'kept', label: 'Kept drives', bytes: onCard, always: true,
-      value: k.minutes ? fmtHours(k.minutes / 60) : 'None',
-      sub: pending ? `${fmtHours(pending / 60)} not backed up` : (k.minutes ? 'All backed up' : ''),
-      tip: 'Driving kept after the car moves on, until it\'s backed up. Parked time is skipped.' });
+    out.push({ key: 'kept', label: 'Drive history buffer', bytes: onCard, always: true,
+      value: k.minutes ? `${fmtHours(k.minutes / 60)} (${gb(onCard)})` : 'Empty',
+      sub: pending ? `${fmtHours(pending / 60)} waiting for backup` : (k.minutes ? 'All backed up' : 'Extra driving hours saved here until backed up'),
+      tip: 'Driving minutes automatically copied off the Tesla drive so they aren\'t overwritten after 1 hour. Parked time is skipped.' });
     const taken = out.reduce((n, p) => n + p.bytes, 0);
-    out.push({ key: 'work', label: 'System', bytes: Math.max(0, st.total - taken - st.free), tip: 'Snapshot and working space.' },
-      { key: 'free', label: 'Free', bytes: st.free, always: true });
+    out.push({ key: 'work', label: 'System & snapshots', bytes: Math.max(0, st.total - taken - st.free), tip: 'Instant CoW snapshots and working space.' },
+      { key: 'free', label: 'Available on SD card', bytes: st.free, always: true });
     return out;
   }
 
@@ -1991,12 +1991,12 @@ function mountStorage(box) {
     const c = st.car;
     const events = c.sentry + c.saved;
     return [
-      { key: 'recent', label: 'Car recordings', bytes: Math.min(st.rate, car) },
+      { key: 'recent', label: 'Tesla recent loop', bytes: Math.min(st.rate, car) },
       { key: 'sentry', label: 'Sentry and saved', bytes: Math.min(events, Math.max(0, car - st.rate)) },
-      { key: 'carfree', label: 'Car free space', bytes: Math.max(0, car - st.rate - events) },
+      { key: 'carfree', label: 'Tesla USB free space', bytes: Math.max(0, car - st.rate - events) },
       ...st.extras.map((x) => ({ key: 'extras', label: extraName(x), bytes: x.size })),
-      { key: 'kept', label: 'Kept drives', bytes: room(car) },
-      { key: 'work', label: 'System', bytes: st.min_free },
+      { key: 'kept', label: 'Drive history buffer', bytes: room(car) },
+      { key: 'work', label: 'System & snapshots', bytes: st.min_free },
     ];
   }
 
@@ -2004,26 +2004,31 @@ function mountStorage(box) {
     if (st.recreate) {
       const cancel = el('button', { class: 'btn', type: 'button' }, 'Cancel');
       cancel.addEventListener('click', () => load('DELETE', '/api/storage/resize'));
-      return [el('div', { class: 'row-line' }, pill('busy', `Car drive → ${gb(st.recreate)} on restart`), cancel)];
+      return [el('div', { class: 'row-line' }, pill('busy', `Tesla USB drive → ${gb(st.recreate)} on restart`), cancel)];
     }
-    if (st.max_car_size < st.min_car_size) return [el('p', { class: 'muted' }, 'Card too small to keep extra driving.')];
+    if (st.max_car_size < st.min_car_size) return [el('p', { class: 'muted' }, 'SD card is too small to adjust the storage split.')];
     const lo = hoursFor(st.max_car_size);
     const hi = hoursFor(st.min_car_size);
     if (hours === null) hours = Math.min(hi, Math.max(lo, hoursFor(st.car.size)));
     // The slider stays put while it moves (replacing it would end a touch
     // drag); only what depends on it is redrawn.
     const slider = el('input', { type: 'range', min: lo.toFixed(2), max: hi.toFixed(2), step: '0.05', value: String(hours),
-      'aria-label': 'Hours of driving to keep' });
-    const value = el('span', { class: 'keep-value' });
+      'aria-label': 'Storage split between Tesla USB drive and extended drive history' });
+    const carSizeVal = el('strong', { class: 'split-val' });
+    const carSizeSub = el('span', { class: 'split-sub' });
+    const histHoursVal = el('strong', { class: 'split-val' });
+    const histSizeSub = el('span', { class: 'split-sub' });
     const preview = el('div');
-    const note = el('div', { class: 'muted keep-note' });
     const actions = el('div');
     const update = () => {
       const car = carFor(hours);
-      value.textContent = fmtHours(hoursFor(car));
-      preview.replaceChildren(usageBar(plan(car), st.total, true));
+      const bufBytes = room(car);
       const changed = Math.abs(car - st.car.size) >= 2 ** 30;
-      note.textContent = `Car drive ${gb(car)}${changed ? ` · now ${gb(st.car.size)}` : ' · current'}`;
+      carSizeVal.textContent = gb(car);
+      carSizeSub.textContent = changed ? `Was ${gb(st.car.size)} · 1 hr loop + Sentry/Saved` : 'Current · 1 hr loop + Sentry/Saved';
+      histHoursVal.textContent = `~${fmtHours(hoursFor(car))}`;
+      histSizeSub.textContent = `${gb(bufBytes)} buffer (~${gb(st.rate)}/hr)`;
+      preview.replaceChildren(usageBar(plan(car), st.total, true));
       actions.replaceChildren(...(changed ? applyControls(car) : []));
     };
     slider.addEventListener('input', () => {
@@ -2033,24 +2038,33 @@ function mountStorage(box) {
     });
     update();
     return [
-      el('div', { class: 'keep-head' },
-        el('h4', {}, 'Keep driving', tip(`More kept driving makes the car drive smaller. The car still keeps its last hour and its events. Your car records about ${gb(st.rate)} an hour.`)),
-        value),
+      el('div', { class: 'storage-split-head' },
+        el('h4', {}, 'Storage split'),
+        el('p', { class: 'muted' }, 'Your Tesla only keeps the last 1 hour of driving before overwriting it. Glovebox uses the rest of your SD card to buffer extra hours of continuous driving until they back up to your NAS.')),
+      el('div', { class: 'split-cards' },
+        el('div', { class: 'split-card' },
+          el('span', { class: 'split-kicker' }, el('span', { class: 'usage-dot u-recent' }), 'Tesla USB drive'),
+          carSizeVal, carSizeSub),
+        el('div', { class: 'split-card' },
+          el('span', { class: 'split-kicker' }, el('span', { class: 'usage-dot u-kept' }), 'Drive history buffer'),
+          histHoursVal, histSizeSub)),
       slider,
-      el('div', { class: 'keep-scale muted' }, el('span', {}, fmtHours(lo)), el('span', {}, fmtHours(hi))),
-      preview, note, actions,
+      el('div', { class: 'keep-scale muted' },
+        el('span', {}, `← Larger Tesla USB (${fmtHours(lo)} buffer)`),
+        el('span', {}, `More drive history (${fmtHours(hi)}) →`)),
+      preview, actions,
     ];
   }
 
   function applyControls(car) {
     const ready = st.archived || !st.backups;
     if (!confirming) {
-      const apply = el('button', { class: 'btn btn-primary', type: 'button', disabled: !ready }, 'Apply');
+      const apply = el('button', { class: 'btn btn-primary', type: 'button', disabled: !ready }, 'Apply new split');
       apply.addEventListener('click', () => { confirming = true; render(); });
-      return [el('div', { class: 'row-line' }, apply, ready ? null : pill('warn', 'Waiting for backup'))];
+      return [el('div', { class: 'row-line', style: 'margin-top:12px' }, apply, ready ? null : pill('warn', 'Waiting for current backup to finish'))];
     }
     const word = el('input', { type: 'text', placeholder: 'Type ERASE', autocomplete: 'off', 'aria-label': 'Type ERASE to confirm' });
-    const go = el('button', { class: 'btn btn-danger', type: 'button', disabled: true }, 'Erase and resize');
+    const go = el('button', { class: 'btn btn-danger', type: 'button', disabled: true }, 'Erase & resize');
     word.addEventListener('input', () => { go.disabled = word.value.trim() !== 'ERASE'; });
     const cancel = el('button', { class: 'btn', type: 'button' }, 'Cancel');
     cancel.addEventListener('click', () => { confirming = false; render(); });
@@ -2060,7 +2074,7 @@ function mountStorage(box) {
       if (!error) waitForRestart(car);
     });
     return [el('div', { class: 'confirm-box' },
-      el('div', {}, el('b', {}, 'Erases the car drive.'), el('span', { class: 'muted' }, st.backups ? ' Kept drives stay.' : ' Nothing is backed up.')),
+      el('div', {}, el('b', {}, 'Resizing reformats the Tesla USB drive. '), el('span', { class: 'muted' }, st.backups ? 'Your buffered drive history stays safe.' : 'Backups are off, so clips on the Tesla drive will be lost.')),
       el('div', { class: 'row-line' }, word, go, cancel))];
   }
 
@@ -2084,7 +2098,7 @@ function mountStorage(box) {
   function render() {
     const p = parts();
     box.replaceChildren(
-      el('div', { class: 'storage-head' }, el('h3', {}, 'Storage'),
+      el('div', { class: 'storage-head' }, el('h3', {}, 'SD Card Storage'),
         el('span', { class: 'muted' }, el('b', {}, gb(st.total - st.free)), ` of ${gb(st.total)} used`)),
       usageBar(p, st.total),
       usageRows(p),
