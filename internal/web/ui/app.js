@@ -2050,7 +2050,7 @@ function mountStorage(box) {
           histHoursVal, histSizeSub)),
       slider,
       el('div', { class: 'keep-scale muted' },
-        el('span', {}, `← Larger Tesla USB (${fmtHours(lo)} buffer)`),
+        el('span', {}, lo < 0.1 ? '← Max Tesla USB (no buffer)' : `← Larger Tesla USB (${fmtHours(lo)} buffer)`),
         el('span', {}, `More drive history (${fmtHours(hi)}) →`)),
       preview, actions,
     ];
