@@ -352,16 +352,16 @@
       middle = [
         folded(next(), 'Backups', `Backing up to ${describe(a)}${a.recent ? ', with all driving footage' : ''}.`, 'Change',
           () => [typeBox, check(a, 'enabled', 'Back up when the car is home'), connBox], opened),
-        folded(next(), 'Extra drives', on.length
+        folded(next(), 'Car media', on.length
           ? `${on.map((d) => `${d.name} (${s.drives[d.id].size.replace('G', ' GB').replace('M', ' MB')}, from ${s.drives[d.id].source || 'nowhere'})`).join(', ')}.`
-          : 'No extra drives.', on.length ? 'Change' : 'Add a drive', () => [drivesBox], opened),
+          : 'No media drives enabled.', on.length ? 'Change' : 'Add media', () => [drivesBox], opened),
       ];
     } else {
       middle = [
         step(next(), 'Where should clips go?', 'Copied whenever the car is home.',
           typeBox, check(a, 'enabled', 'Back up when the car is home')),
         step(next(), 'Connect', null, connBox),
-        step(next(), 'Extra drives', 'Music, light shows and Boombox, synced from your server.',
+        step(next(), 'Car media', 'Music, light shows and Boombox, synced from your server.',
           drivesBox),
       ];
     }
@@ -735,7 +735,7 @@
       rows.push(['Backups', a.enabled
         ? (hasTarget() ? `${describe(a)}${a.recent ? ' + all driving' : ''}` : 'Enabled (not configured yet)')
         : 'Off']);
-      rows.push(['Extra drives', drives.length
+      rows.push(['Car media', drives.length
         ? drives.map((d) => `${d.name} (${s.drives[d.id].size.replace('G', ' GB').replace('M', ' MB')})`).join(', ')
         : 'None']);
       if (car) {
@@ -754,7 +754,7 @@
       steps.push({ id: 'wifi', label: 'Wi-Fi', title: 'Connect to Wi-Fi', done: () => Boolean(wifiState?.connected), render: renderWifiStep });
     }
     steps.push({ id: 'backups', label: 'Backups', title: 'Set up automatic backups', done: () => !a.enabled || hasTarget(), render: renderBackupStep });
-    steps.push({ id: 'drives', label: 'Extra drives', title: 'Extra USB drives', optional: true, done: () => enabledDrives().length > 0, render: renderDrivesStep });
+    steps.push({ id: 'drives', label: 'Car media', title: 'Car media drives', optional: true, done: () => enabledDrives().length > 0, render: renderDrivesStep });
     if (car) {
       steps.push({ id: 'car', label: 'Your car', title: 'Keep your car awake', optional: true, done: () => Boolean(car.paired || car.vin), render: renderCarStep });
     }

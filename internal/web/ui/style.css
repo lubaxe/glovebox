@@ -238,15 +238,15 @@ main { padding: 28px 32px 60px; max-width: 1440px; }
 
 .empty {
   text-align: center;
-  padding: 56px 20px;
+  padding: 32px 20px;
   color: var(--muted);
   background: var(--surface);
   border: 1px dashed var(--border);
   border-radius: var(--radius);
 }
 .empty > svg {
-  width: 56px; height: 56px; padding: 14px; margin-bottom: 12px;
-  border-radius: 16px; background: var(--selected-soft); color: var(--accent);
+  width: 46px; height: 46px; padding: 11px; margin-bottom: 10px;
+  border-radius: 14px; background: var(--selected-soft); color: var(--accent);
 }
 .empty h3 { margin: 0 0 4px; color: var(--text); font-size: 18px; font-weight: 650; }
 .empty p { margin: 0 auto; max-width: 46ch; }
@@ -801,7 +801,7 @@ input, select { font-size: 14px; }
 .settings-save { margin-top: 22px; }
 .settings-save .step { border-color: var(--border); }
 .settings-hint { margin-bottom: 18px; font-size: 14px; line-height: 1.7; }
-.update-notice { margin: 22px 34px 0; padding: 16px 20px; display: flex; align-items: center; justify-content: space-between; gap: 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--selected-soft); font-size: 14px; }
+.update-notice { max-width: 1376px; margin: 18px 32px 0; padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; gap: 18px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--selected-soft); font-size: 14px; }
 .update-notice strong { display: block; color: var(--text); margin-bottom: 4px; }
 .update-notice span { color: var(--muted); }
 .update-notice .btn { flex-shrink: 0; }

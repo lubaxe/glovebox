@@ -356,8 +356,9 @@ function renderOverviewStats() {
   const cards = [];
 
   const u = usbState();
+  const snaps = status.drive?.snapshots ?? 0;
   cards.push(stat(u.state, 'usb', 'Dashcam drive', u.text,
-    status.drive ? `${gb(status.drive.cam_size_bytes)} drive · ${status.drive.snapshots} snapshots` : u.detail));
+    status.drive ? `${gb(status.drive.cam_size_bytes)} drive · ${snaps} ${snaps === 1 ? 'snapshot' : 'snapshots'}` : u.detail));
 
   const a = status.archive;
   if (a) {
@@ -393,12 +394,14 @@ function renderOverviewStats() {
     if (s) {
       // minutes of driving deleted for space before they were backed up, in the last day
       const lost = s.dropped && Date.now() - new Date(s.dropped_at) < 864e5;
-      cards.push(stat(lost ? 'warn' : '', 'disk', 'Kept drives',
-        `${fmtHours(s.minutes / 60)} · ${gb(d.backingfiles_free_bytes)} free`,
-        lost ? `${s.dropped} min deleted before backup` : null, null, '#/settings/storage'));
+      cards.push(stat(lost ? 'warn' : '', 'disk', 'SD card',
+        `${gb(d.backingfiles_free_bytes)} free`,
+        lost ? `${s.dropped} min deleted before backup`
+          : (s.minutes ? `${fmtHours(s.minutes / 60)} drive history buffered` : 'No drive history buffered yet'),
+        null, '#/settings/storage'));
     } else {
-      cards.push(stat('', 'disk', 'Snapshot space', `${gb(d.backingfiles_free_bytes)} free`,
-        'Oldest cleared when low.'));
+      cards.push(stat('', 'disk', 'SD card', `${gb(d.backingfiles_free_bytes)} free`,
+        'Oldest snapshots cleared when low.', null, '#/settings/storage'));
     }
     const extras = d.extras || [];
     if (extras.length) {
@@ -406,8 +409,8 @@ function renderOverviewStats() {
       const synced = extras.map((x) => x.last_sync).filter(Boolean).sort().pop();
       let sub = synced ? `Last synced ${ago(new Date(synced))}` : 'Synced when the car gets home';
       if (failed) sub = `${failed.label.toLowerCase()}: ${failed.last_error}`;
-      cards.push(stat(failed ? 'warn' : '', 'music', 'Extra drives',
-        extras.map((x) => `${x.label[0]}${x.label.slice(1).toLowerCase()} ${gb(x.size_bytes)}`).join(' · '), sub, null, '#/settings'));
+      cards.push(stat(failed ? 'warn' : '', 'music', 'Car media',
+        extras.map((x) => `${x.label[0]}${x.label.slice(1).toLowerCase()} ${gb(x.size_bytes)}`).join(' · '), sub, null, '#/settings/drives'));
     }
   }
 
@@ -440,7 +443,7 @@ function renderOverviewStats() {
     }
     if (s.wifi_signal_dbm != null) bits.push(`Wi-Fi ${s.wifi_signal_dbm} dBm`);
     bits.push(`up ${uptime(s.uptime_seconds)}`);
-    cards.push(stat(s.cpu_temp_c > 75 ? 'bad' : '', 'chip', 'Glovebox', s.model?.replace(/ Rev .*/, '') || s.hostname, bits.join(' · ')));
+    cards.push(stat(s.cpu_temp_c > 75 ? 'bad' : '', 'chip', 'Device', s.model?.replace(/ Rev .*/, '') || s.hostname, bits.join(' · ')));
   }
   box.replaceChildren(...cards);
 }
@@ -2115,9 +2118,9 @@ function mountStorage(box) {
 function showSetup(initialTab = 'backups') {
   const sections = [
     ['backups', 'Backups', 'Choose where clips go and test the connection.'],
-    ['drives', 'Extra drives', 'Make room for music, light shows, and Boombox sounds.'],
-    ['storage', 'Storage', 'See what uses the card and choose how much driving to keep.'],
-    ['security', 'Security', 'Manage drive encryption and your recovery key.'],
+    ['drives', 'Car media', 'USB drives for Tesla Music, Light Show, and Boombox sounds.'],
+    ['storage', 'Storage', 'See SD card usage and adjust your Tesla USB vs. drive history split.'],
+    ['security', 'Encryption', 'Manage drive encryption and your recovery key.'],
     ['updates', 'Updates', 'Review new releases and choose when to install.'],
   ];
   const panels = Object.fromEntries(sections.map(([id]) => [id,
@@ -2164,7 +2167,7 @@ function showSetup(initialTab = 'backups') {
     onSections: groups => {
       panels.backups.replaceChildren(...groups.backups);
       panels.drives.replaceChildren(...groups.drives);
-      groups.save.querySelector('p').prepend('Saves changes from both Backups and Extra drives. ');
+      groups.save.querySelector('p').prepend('Saves changes from both Backups and Car media. ');
       save.replaceChildren(groups.save);
     },
   });
