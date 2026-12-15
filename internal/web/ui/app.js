@@ -708,6 +708,9 @@ const player = {
   videos: {},
   master: null,
   playing: false,
+  pendingPlay: false,
+  seekBarrier: null,
+  seekBarrierTimer: null,
   speed: 1,
   scrubbing: false,
   pointerScrubbing: false,
@@ -1071,6 +1074,7 @@ const player = {
   },
 
   pause() {
+    this.cancelSeekBarrier();
     this.playing = false;
     this.setPlayIcon('play');
     this.bumpChrome();
@@ -1078,7 +1082,18 @@ const player = {
     this.drawThumbnails(true);
   },
 
+  cancelSeekBarrier() {
+    clearTimeout(this.seekBarrierTimer);
+    this.seekBarrierTimer = null;
+    if (this.seekBarrier) {
+      for (const cleanup of this.seekBarrier) cleanup();
+      this.seekBarrier = null;
+    }
+    this.pendingPlay = false;
+  },
+
   stop() {
+    this.cancelSeekBarrier();
     this.stopFrameUpdates();
     if (this.scrubRaf != null) { cancelAnimationFrame(this.scrubRaf); this.scrubRaf = null; }
     if (this.scrubTipRaf != null) { cancelAnimationFrame(this.scrubTipRaf); this.scrubTipRaf = null; }
@@ -1117,27 +1132,27 @@ const player = {
     if (v !== this.master) return;
     this.fitDuration(v);
     for (const other of this.active()) {
-      if (other === v || other.readyState < 2) continue;
+      if (other === v || other.readyState < 2 || other.seeking) continue;
       const drift = other.currentTime - v.currentTime;
-      if (v.paused || Math.abs(drift) > 1) {
+      if (v.paused || Math.abs(drift) > 0.8) {
         if (Math.abs(drift) > 0.1) other.currentTime = v.currentTime;
         if (Math.abs(other.playbackRate - this.speed) > 0.005) other.playbackRate = this.speed;
       } else {
-        // 1 frame at 24fps is ~41.7ms: use a 75ms deadband (hysteresis back to 1x at <30ms)
-        // and 0.02-step quantization so Safari/AVFoundation doesn't re-time and flash black.
+        // 1 frame at 24fps is ~41.7ms: 60ms/25ms hysteresis and quantized 0.02 steps
+        // (up to +/-8%) converge drift without triggering Safari AVFoundation re-timing.
         const abs = Math.abs(drift);
         let target = other.playbackRate;
-        if (abs > 0.075) {
-          const nudge = Math.min(0.06, Math.round((abs - 0.04) * 0.25 / 0.02) * 0.02 + 0.02);
-          target = this.speed * (drift > 0 ? 1 - nudge : 1 + nudge);
-        } else if (abs < 0.03) {
+        if (abs > 0.06) {
+          const delta = Math.max(-0.08, Math.min(0.08, -drift * 0.4));
+          target = this.speed * (1 + delta);
+        } else if (abs < 0.025) {
           target = this.speed;
         }
         target = Math.round(target / 0.02) * 0.02;
         if (Math.abs(other.playbackRate - target) > 0.005) other.playbackRate = target;
       }
     }
-    const lead = this.selectedCamera === 'grid' ? 8 : 20;
+    const lead = Math.min(45, Math.max(15, 12 * this.speed));
     if (v.duration - v.currentTime < lead) this.prepareNext();
     if (!this.scrubbing) {
       const pos = this.offsets[this.i] + v.currentTime;
@@ -1174,9 +1189,8 @@ const player = {
       const v = this.spares[cam], file = clip.cameras[cam];
       this.finishHandOver(v);
       if (needed.has(cam) && file) {
-        // In 6-camera Grid mode, keep spares at metadata-only so Safari/VideoToolbox
-        // doesn't open 12 concurrent hardware decode sessions and evict/flicker active ones.
-        v.preload = this.selectedCamera === 'grid' ? 'metadata' : (this.lowBandwidth || this.videos[cam] === this.master ? 'auto' : 'metadata');
+        // Keep preload = 'auto' on needed spares so 4x Grid playback doesn't stall at minute boundaries.
+        v.preload = 'auto';
         v.src = this.source(file);
       } else {
         unload(v);
@@ -1229,14 +1243,52 @@ const player = {
     let k = 0;
     while (k + 1 < this.clips.length && this.offsets[k + 1] <= seconds) k++;
     const offset = seconds - this.offsets[k];
-    // only the cameras streaming; the others catch up when they're shown
+    const resume = this.playing || this.pendingPlay;
+    this.cancelSeekBarrier();
+    // Apply seek and wait for all active cameras to finish seeking before resuming
+    // playback, so faster cameras don't run ahead and drift out of sync.
     const apply = () => {
-      for (const v of this.active()) v.currentTime = Math.min(offset, (v.duration || 60) - 0.1);
+      const active = this.active();
+      if (resume && active.length > 1) {
+        for (const v of active) v.pause();
+      }
+      for (const v of active) {
+        if (v.readyState >= 1) v.currentTime = Math.min(offset, (v.duration || 60) - 0.1);
+        else v.addEventListener('loadedmetadata', () => {
+          if (this.i === k && v.getAttribute('src')) v.currentTime = Math.min(offset, (v.duration || 60) - 0.1);
+        }, { once: true });
+      }
+      if (!resume) return;
+      const pending = active.filter((v) => v.seeking || v.readyState < 2);
+      if (active.length <= 1 || !pending.length) {
+        this.play();
+        return;
+      }
+      this.pendingPlay = true;
+      const waiting = new Set(pending);
+      const cleanups = [];
+      const finish = () => {
+        this.cancelSeekBarrier();
+        this.play();
+      };
+      for (const v of pending) {
+        const done = () => {
+          waiting.delete(v);
+          if (!waiting.size) finish();
+        };
+        v.addEventListener('seeked', done, { once: true });
+        v.addEventListener('error', done, { once: true });
+        cleanups.push(() => {
+          v.removeEventListener('seeked', done);
+          v.removeEventListener('error', done);
+        });
+      }
+      this.seekBarrier = cleanups;
+      this.seekBarrierTimer = setTimeout(finish, 700);
     };
     if (k !== this.i) {
-      const playing = this.playing;
       this.load(k, false);
-      const ready = () => { apply(); if (playing) this.play(); };
+      const ready = () => apply();
       // A prepared minute already has its metadata.
       if (this.master?.readyState >= 1) ready();
       else this.master?.addEventListener('loadedmetadata', ready, { once: true });
