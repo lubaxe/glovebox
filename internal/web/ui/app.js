@@ -932,6 +932,7 @@ const player = {
 
   load(i, autoplay) {
     this.stopFrameUpdates();
+    this.clearPrepareTimers();
     // The next minute is already buffering in the spares: show those instead
     // of starting over, so the drive continues without a blank frame.
     const swap = this.prepared === i;
@@ -1094,6 +1095,7 @@ const player = {
 
   stop() {
     this.cancelSeekBarrier();
+    this.clearPrepareTimers();
     this.stopFrameUpdates();
     if (this.scrubRaf != null) { cancelAnimationFrame(this.scrubRaf); this.scrubRaf = null; }
     if (this.scrubTipRaf != null) { cancelAnimationFrame(this.scrubTipRaf); this.scrubTipRaf = null; }
@@ -1152,7 +1154,7 @@ const player = {
         if (Math.abs(other.playbackRate - target) > 0.005) other.playbackRate = target;
       }
     }
-    const lead = Math.min(45, Math.max(15, 12 * this.speed));
+    const lead = Math.min(48, Math.max(20, 14 * this.speed));
     if (v.duration - v.currentTime < lead) this.prepareNext();
     if (!this.scrubbing) {
       const pos = this.offsets[this.i] + v.currentTime;
@@ -1174,33 +1176,45 @@ const player = {
     else this.pause();
   },
 
-  // Starts the next minute buffering in the spares 20 seconds before this
-  // one ends. Only the master buffers it all: on the Pi's Wi-Fi, the other
-  // cameras' next minute would take bandwidth from this one, so they fetch
-  // just the index and start loading when they're swapped in. Keyframes
-  // are small enough for every camera to buffer.
+  clearPrepareTimers() {
+    if (!this.prepareTimers) return;
+    for (const id of this.prepareTimers) clearTimeout(id);
+    this.prepareTimers = [];
+  },
+
+  // Starts the next minute buffering in the spares, staggered one camera at a
+  // time to avoid a 6-connection + 6-decoder burst spike when preloading starts.
   prepareNext() {
     const k = this.i + 1;
     if (this.prepared === k || k >= this.clips.length) return;
+    this.clearPrepareTimers();
     this.prepared = k;
     const clip = this.clips[k];
     const needed = new Set(this.neededCameras(clip));
+    const toLoad = [];
     for (const cam of this.cams) {
       const v = this.spares[cam], file = clip.cameras[cam];
       this.finishHandOver(v);
-      if (needed.has(cam) && file) {
-        // Keep preload = 'auto' on needed spares so 4x Grid playback doesn't stall at minute boundaries.
+      if (needed.has(cam) && file) toLoad.push({ v, file });
+      else unload(v);
+    }
+    const staggerMs = Math.max(350, Math.round(1200 / (this.speed || 1)));
+    this.prepareTimers = [];
+    toLoad.forEach(({ v, file }, idx) => {
+      const start = () => {
+        if (this.prepared !== k || this.clips[k] !== clip) return;
         v.preload = 'auto';
         v.src = this.source(file);
-      } else {
-        unload(v);
-      }
-    }
+      };
+      if (idx === 0) start();
+      else this.prepareTimers.push(setTimeout(start, idx * staggerMs));
+    });
     this.prefetchTelemetry(clip);
   },
 
   // Drops a prepared minute whose cameras no longer match what's watched.
   discardPrepared() {
+    this.clearPrepareTimers();
     this.prepared = null;
     for (const v of Object.values(this.spares)) { this.finishHandOver(v); unload(v); }
   },
