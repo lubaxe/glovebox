@@ -1075,6 +1075,7 @@ const player = {
     this.setPlayIcon('play');
     this.bumpChrome();
     for (const v of Object.values(this.videos)) v.pause();
+    this.drawThumbnails(true);
   },
 
   stop() {
@@ -1136,7 +1137,8 @@ const player = {
         if (Math.abs(other.playbackRate - target) > 0.005) other.playbackRate = target;
       }
     }
-    if (v.duration - v.currentTime < 20) this.prepareNext();
+    const lead = this.selectedCamera === 'grid' ? 8 : 20;
+    if (v.duration - v.currentTime < lead) this.prepareNext();
     if (!this.scrubbing) {
       const pos = this.offsets[this.i] + v.currentTime;
       const scrub = $('#scrub');
@@ -1172,7 +1174,9 @@ const player = {
       const v = this.spares[cam], file = clip.cameras[cam];
       this.finishHandOver(v);
       if (needed.has(cam) && file) {
-        v.preload = this.lowBandwidth || this.videos[cam] === this.master ? 'auto' : 'metadata';
+        // In 6-camera Grid mode, keep spares at metadata-only so Safari/VideoToolbox
+        // doesn't open 12 concurrent hardware decode sessions and evict/flicker active ones.
+        v.preload = this.selectedCamera === 'grid' ? 'metadata' : (this.lowBandwidth || this.videos[cam] === this.master ? 'auto' : 'metadata');
         v.src = this.source(file);
       } else {
         unload(v);
@@ -1297,6 +1301,9 @@ const player = {
   },
 
   drawThumbnails(force = false) {
+    // Never call ctx.drawImage(video) while playing: on Safari macOS it forces GPU
+    // IOSurface readbacks from hardware-decoded videos and causes random black flashes.
+    if (this.playing) return;
     if (!force && (this.chromeHidden || this.scrubbing || performance.now() - this.lastThumbnailDraw < 250)) return;
     this.lastThumbnailDraw = performance.now();
     const clip = this.clips[this.i];
