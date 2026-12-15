@@ -419,7 +419,7 @@ a.stat:hover { border-color: var(--border); }
 .cam .label {
   position: absolute; left: 10px; bottom: 8px; /* the car burns its timestamp in at the top */
   font-size: 12px; font-weight: 600; color: #fff;
-  background: rgba(0, 0, 0, .55); backdrop-filter: blur(4px);
+  background: rgba(10, 12, 16, .82);
   padding: 2px 8px; border-radius: 6px;
 }
 .cam.missing video { visibility: hidden; }

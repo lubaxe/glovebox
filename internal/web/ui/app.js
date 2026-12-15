@@ -983,11 +983,15 @@ const player = {
   // then, which blinked at every minute.
   handOver(old, next) {
     this.finishHandOver(old);
+    old.pause();
     old.classList.add('leaving');
     const done = () => this.finishHandOver(old);
     old.handOverTimer = setTimeout(done, 1500); // a camera that's slow to load
     if (next.requestVideoFrameCallback) next.requestVideoFrameCallback(() => done());
-    else next.addEventListener('timeupdate', done, { once: true });
+    else {
+      next.addEventListener('loadeddata', done, { once: true });
+      next.addEventListener('playing', done, { once: true });
+    }
   },
 
   finishHandOver(old) {
@@ -1116,9 +1120,20 @@ const player = {
       const drift = other.currentTime - v.currentTime;
       if (v.paused || Math.abs(drift) > 1) {
         if (Math.abs(drift) > 0.1) other.currentTime = v.currentTime;
-        other.playbackRate = this.speed;
+        if (Math.abs(other.playbackRate - this.speed) > 0.005) other.playbackRate = this.speed;
       } else {
-        other.playbackRate = this.speed * (drift > 0.04 ? 0.95 : drift < -0.04 ? 1.05 : 1);
+        // 1 frame at 24fps is ~41.7ms: use a 75ms deadband (hysteresis back to 1x at <30ms)
+        // and 0.02-step quantization so Safari/AVFoundation doesn't re-time and flash black.
+        const abs = Math.abs(drift);
+        let target = other.playbackRate;
+        if (abs > 0.075) {
+          const nudge = Math.min(0.06, Math.round((abs - 0.04) * 0.25 / 0.02) * 0.02 + 0.02);
+          target = this.speed * (drift > 0 ? 1 - nudge : 1 + nudge);
+        } else if (abs < 0.03) {
+          target = this.speed;
+        }
+        target = Math.round(target / 0.02) * 0.02;
+        if (Math.abs(other.playbackRate - target) > 0.005) other.playbackRate = target;
       }
     }
     if (v.duration - v.currentTime < 20) this.prepareNext();
