@@ -98,7 +98,7 @@ button, select, input {
   font: inherit;
   color: var(--text);
 }
-button, .btn {
+button, .btn, .icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -113,8 +113,8 @@ button, .btn {
   font-weight: 600;
   transition: background .15s, border-color .15s, transform .05s;
 }
-button:hover, .btn:hover { border-color: var(--text); }
-button:active, .btn:active { transform: translateY(1px); }
+button:hover, .btn:hover, .icon-btn:hover { border-color: var(--text); }
+button:active, .btn:active, .icon-btn:active { transform: translateY(1px); }
 button:disabled { opacity: .5; cursor: default; }
 button:disabled:hover { border-color: var(--border); }
 .btn-primary { background: var(--action); border-color: var(--action); color: var(--on-action); }
@@ -405,7 +405,7 @@ a.stat:hover { border-color: var(--border); }
 .player-head p { margin: 2px 0 0; }
 .player-head .badge { margin-left: 4px; vertical-align: middle; }
 .icon-btn {
-  display: inline-grid; place-items: center;
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
   width: 40px; height: 40px; min-height: 0; padding: 0;
   border-radius: var(--radius-sm);
   background: var(--surface); border: 1px solid var(--border);
@@ -1191,12 +1191,12 @@ a.stat:hover .stat-head::after { transform: translateX(3px); color: var(--accent
 .card:hover .thumb video { transform: scale(1.03); }
 
 /* Tactile buttons & inputs */
-button, .btn {
+button:not(.icon-btn), .btn {
   min-height: 42px; padding: 9px 18px; border-radius: 10px;
   font-size: 14px; font-weight: 600;
   transition: background .15s ease, border-color .15s ease, box-shadow .15s ease, transform .08s ease;
 }
-button:hover, .btn:hover {
+button:not(.icon-btn):hover, .btn:hover {
   border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
   background: var(--surface-2);
 }
@@ -1400,6 +1400,47 @@ input[type=text]:focus, input[type=password]:focus, input[type=number]:focus, te
 .scrub-tip.show { opacity: 1; }
 @media (max-width: 640px) {
   .cinema-viewer .skip-btn { display: none; }
+}
+
+/* Grid mode docks controls cleanly below the 6-camera grid so they never cover footage or jump. */
+.cinema-viewer.is-grid .viewer-stage {
+  display: flex;
+  flex-direction: column;
+}
+.cinema-viewer.is-grid .cams.viewer-grid {
+  position: relative;
+  inset: auto;
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+.cinema-viewer.is-grid .controls {
+  position: relative;
+  bottom: auto;
+  left: auto;
+  transform: none;
+  width: 100%;
+  max-width: none;
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  background: #080b10;
+  backdrop-filter: none;
+  box-shadow: none;
+  flex: none;
+}
+.cinema-viewer.is-grid.chrome-hidden .controls {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.cinema-viewer.is-grid .viewer-rail {
+  flex-basis: auto;
+}
+.cinema-viewer.is-grid .camera-choice {
+  flex-basis: 94px;
+  height: 52px;
 }
 
 /* ---- Storage split cards ---- */

@@ -178,7 +178,7 @@ sudo install -d "$mnt/etc/NetworkManager/conf.d"
 printf '[connection]\nwifi.powersave = 2\n' | sudo tee "$mnt/etc/NetworkManager/conf.d/50-glovebox-wifi-powersave.conf" > /dev/null
 
 # Disable AIC8800D80 driver-level power saving (nearly doubles sustained
-# upload throughput on Cubie A7Z).
+# upload throughput on Cubie A7Z while keeping Wi-Fi 6 HE for weak-signal range).
 sudo install -d "$mnt/etc/modprobe.d"
 printf 'options aic8800_fdrv_usb ps_on=0 dpsm=0 uapsd_timeout=0\noptions aic8800_fdrv ps_on=0 dpsm=0 uapsd_timeout=0\n' | sudo tee "$mnt/etc/modprobe.d/99-glovebox-aic8800.conf" > /dev/null
 
@@ -189,6 +189,10 @@ printf '[Match]\nOriginalName=ap0\n\n[Link]\nName=ap0\n' | sudo tee "$mnt/etc/sy
 # Keep journald logs in RAM to reduce SD wear and survive sudden power cuts.
 sudo install -d "$mnt/etc/systemd/journald.conf.d"
 printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=20M\n' | sudo tee "$mnt/etc/systemd/journald.conf.d/50-glovebox.conf" > /dev/null
+
+# Arm the A733 hardware watchdog so a wedged driver or hung shutdown resets cleanly.
+sudo install -d "$mnt/etc/systemd/system.conf.d"
+printf '[Manager]\nRuntimeWatchdogSec=30s\nRebootWatchdogSec=30s\n' | sudo tee "$mnt/etc/systemd/system.conf.d/50-glovebox-watchdog.conf" > /dev/null
 
 # Larger TCP socket buffers and steady pacing for Wi-Fi 6 garage backups.
 # (Radxa's 6.6 aw2511 kernel ships reno/cubic without tcp_bbr.)
@@ -231,23 +235,48 @@ apt-get install -y -q --no-install-recommends \
 apt-get purge -y -q cloud-initramfs-growroot || true
 update-initramfs -u -k all || true
 
-# Build xts + dm-crypt kernel modules if Radxa's kernel lacks CONFIG_DM_CRYPT
-# so LUKS2 drive encryption works out of the box on Cubie A7Z.
+# Build ARMv8.2 hardware AES + xts + dm-crypt kernel modules if Radxa's kernel
+# lacks CONFIG_DM_CRYPT / CONFIG_CRYPTO_AES_ARM64_CE_BLK so LUKS2 drive
+# encryption works at full hardware speed out of the box on Cubie A7Z.
 kver=$(ls /lib/modules | sort -V | tail -n 1)
 if [ -n "$kver" ] && [ -d "/lib/modules/$kver/build" ] && ! find "/lib/modules/$kver" -name 'dm-crypt.ko*' | grep -q .; then
   kbase="${kver%%-*}"
-  echo "Building xts + dm-crypt modules for kernel $kver (upstream v$kbase)"
+  echo "Building ARM64 CE AES + xts + dm-crypt modules for kernel $kver (upstream v$kbase)"
   mkdir -p /tmp/dmcrypt_build
-  curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/md/dm-crypt.c?h=v$kbase" -o /tmp/dmcrypt_build/dm-crypt.c
-  curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/md/dm-audit.h?h=v$kbase" -o /tmp/dmcrypt_build/dm-audit.h
-  curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/crypto/xts.c?h=v$kbase" -o /tmp/dmcrypt_build/xts.c
-  printf 'obj-m += xts.o dm-crypt.o\n' > /tmp/dmcrypt_build/Makefile
+  base_url="https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain"
+  curl -fsSL "$base_url/drivers/md/dm-crypt.c?h=v$kbase" -o /tmp/dmcrypt_build/dm-crypt.c
+  curl -fsSL "$base_url/drivers/md/dm-audit.h?h=v$kbase" -o /tmp/dmcrypt_build/dm-audit.h
+  for f in xts.c cryptd.c simd.c; do
+    curl -fsSL "$base_url/crypto/$f?h=v$kbase" -o "/tmp/dmcrypt_build/$f"
+  done
+  for f in aes-ce-core.S aes-ce-glue.c aes-ce-setkey.h aes-glue-ce.c aes-glue.c aes-ce.S aes-modes.S; do
+    curl -fsSL "$base_url/arch/arm64/crypto/$f?h=v$kbase" -o "/tmp/dmcrypt_build/$f"
+  done
+  cat > /tmp/dmcrypt_build/Makefile << 'MKEOF'
+obj-m += cryptd.o crypto_simd.o aes-ce-cipher.o aes-ce-blk.o xts.o dm-crypt.o
+crypto_simd-y := simd.o
+aes-ce-cipher-y := aes-ce-core.o aes-ce-glue.o
+aes-ce-blk-y := aes-glue-ce.o aes-ce.o
+MKEOF
   make -C "/lib/modules/$kver/build" M=/tmp/dmcrypt_build -j"$(nproc)"
-  xz --check=crc32 -f /tmp/dmcrypt_build/xts.ko /tmp/dmcrypt_build/dm-crypt.ko
+  xz --check=crc32 -f \
+    /tmp/dmcrypt_build/cryptd.ko \
+    /tmp/dmcrypt_build/crypto_simd.ko \
+    /tmp/dmcrypt_build/aes-ce-cipher.ko \
+    /tmp/dmcrypt_build/aes-ce-blk.ko \
+    /tmp/dmcrypt_build/xts.ko \
+    /tmp/dmcrypt_build/dm-crypt.ko
   install -d "/lib/modules/$kver/updates/glovebox"
-  install -m 0644 /tmp/dmcrypt_build/xts.ko.xz /tmp/dmcrypt_build/dm-crypt.ko.xz "/lib/modules/$kver/updates/glovebox/"
+  install -m 0644 \
+    /tmp/dmcrypt_build/cryptd.ko.xz \
+    /tmp/dmcrypt_build/crypto_simd.ko.xz \
+    /tmp/dmcrypt_build/aes-ce-cipher.ko.xz \
+    /tmp/dmcrypt_build/aes-ce-blk.ko.xz \
+    /tmp/dmcrypt_build/xts.ko.xz \
+    /tmp/dmcrypt_build/dm-crypt.ko.xz \
+    "/lib/modules/$kver/updates/glovebox/"
   depmod -a "$kver"
-  printf 'xts\ndm-crypt\n' > /etc/modules-load.d/glovebox-crypt.conf
+  printf 'cryptd\ncrypto_simd\naes-ce-cipher\naes-ce-blk\nxts\ndm-crypt\n' > /etc/modules-load.d/glovebox-crypt.conf
   rm -rf /tmp/dmcrypt_build
 fi
 
@@ -256,10 +285,12 @@ if [ -f /etc/default/zramswap ]; then
   sed -i -E 's/^#?ALGO=.*/ALGO=zstd/; s/^#?PERCENT=.*/PERCENT=50/' /etc/default/zramswap
 fi
 
-# Enable Glovebox and SSH; disable background SD writers and conflicting USB/SMB daemons.
+# Enable Glovebox and SSH; disable background SD writers, conflicting USB/SMB daemons,
+# and bluetoothd (tesla-control uses raw HCI_CHANNEL_USER; bluetoothd racing HCIDEVDOWN
+# at boot triggers a Linux 6.6.98 mgmt_pending_foreach self-deadlock that wedges hci0).
 systemctl enable glovebox.service ssh.service || true
 systemctl disable apt-daily.timer apt-daily-upgrade.timer 2> /dev/null || true
-systemctl disable smbd.service nmbd.service 2> /dev/null || true
+systemctl disable smbd.service nmbd.service bluetooth.service 2> /dev/null || true
 for svc in radxa-adbd.service adbd.service; do
   systemctl disable "$svc" 2> /dev/null || true
 done

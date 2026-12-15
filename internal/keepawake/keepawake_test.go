@@ -313,3 +313,42 @@ func TestVerify(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestRunRetriesBLEMaxDevicesAndSettles(t *testing.T) {
+	r := &system.FakeRunner{}
+	c := newCar(t, r)
+	c.Settle = 25 * time.Millisecond
+	c.BusyRetry = 10 * time.Millisecond
+
+	var calls int
+	r.Handler = func(cmd string) ([]byte, error) {
+		calls++
+		if calls <= 2 {
+			return nil, &system.CmdError{
+				Cmd:      "tesla-control",
+				ExitCode: 1,
+				Output:   "Error: the vehicle is already connected to the maximum number of BLE devices\n",
+			}
+		}
+		return nil, nil
+	}
+	start := time.Now()
+	if err := c.Wake(context.Background()); err != nil {
+		t.Fatalf("expected retry to succeed, got %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("calls = %d, want 3 (1 initial + 2 retries)", calls)
+	}
+	if elapsed := time.Since(start); elapsed < 20*time.Millisecond {
+		t.Errorf("expected settle/retry waits, elapsed = %v", elapsed)
+	}
+
+	// Next consecutive command should respect Settle.
+	t0 := time.Now()
+	if err := c.Wake(context.Background()); err != nil {
+		t.Fatalf("second wake failed: %v", err)
+	}
+	if elapsed := time.Since(t0); elapsed < 20*time.Millisecond {
+		t.Errorf("second wake did not wait Settle: %v", elapsed)
+	}
+}

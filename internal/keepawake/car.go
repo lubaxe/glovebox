@@ -43,8 +43,16 @@ type Car struct {
 	Now       func() time.Time
 	// Log, if set, gets each Bluetooth command at debug level.
 	Log *slog.Logger
+	// Settle is the minimum pause between consecutive Bluetooth commands so
+	// the car's BLE controller finishes releasing the previous GATT slot
+	// before tesla-control opens the next connection.
+	Settle time.Duration
+	// BusyRetry is how long to wait before retrying when the car reports it
+	// is already at its maximum number of BLE connections.
+	BusyRetry time.Duration
 
-	mu sync.Mutex
+	mu      sync.Mutex
+	lastRun time.Time
 	// portRefused is set once the car refused to close the charge port for
 	// this key, so it isn't asked again
 	portRefused atomic.Bool
@@ -297,21 +305,58 @@ func (c *Car) SleepState(ctx context.Context) (string, error) {
 func (c *Car) run(ctx context.Context, args ...string) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	start := time.Now()
-	out, err := c.Runner.Run(ctx, c.Command, args...)
-	if c.Log != nil {
-		c.Log.Debug("bluetooth command", "args", strings.Join(args[3:], " "), // after the VIN
-			"took", time.Since(start).Round(10*time.Millisecond), "err", err)
-	}
-	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	const maxBusyRetries = 2
+	for attempt := 0; ; attempt++ {
+		if c.Settle > 0 && !c.lastRun.IsZero() {
+			if wait := c.Settle - time.Since(c.lastRun); wait > 0 {
+				if err := sleepContext(ctx, wait); err != nil {
+					return nil, err
+				}
+			}
+		}
+		cmdCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		start := time.Now()
+		out, err := c.Runner.Run(cmdCtx, c.Command, args...)
+		c.lastRun = time.Now()
+		timedOut := errors.Is(cmdCtx.Err(), context.DeadlineExceeded)
+		cancel()
+		if c.Log != nil {
+			c.Log.Debug("bluetooth command", "args", strings.Join(args[3:], " "), // after the VIN
+				"took", time.Since(start).Round(10*time.Millisecond), "attempt", attempt+1, "err", err)
+		}
+		if err == nil {
+			return out, nil
+		}
+		if timedOut {
 			return out, errors.New("the car didn't answer over Bluetooth; is it nearby and awake?")
 		}
-		return out, friendly(err)
+		ferr := friendly(err)
+		if attempt < maxBusyRetries && isBLEMaxDevices(out, ferr) {
+			if c.BusyRetry > 0 {
+				if err := sleepContext(ctx, c.BusyRetry); err != nil {
+					return out, err
+				}
+			}
+			continue
+		}
+		return out, ferr
 	}
-	return out, nil
+}
+
+func isBLEMaxDevices(out []byte, err error) bool {
+	msg := strings.ToLower(string(out) + " " + err.Error())
+	return strings.Contains(msg, "maximum number of ble devices")
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // friendly shortens tesla-control's errors to their last line, which says

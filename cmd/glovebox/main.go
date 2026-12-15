@@ -162,6 +162,7 @@ func run() error {
 		car = &keepawake.Car{
 			Command: cfg.KeepAwake.Command, Dir: cfg.KeepAwake.KeyDir, ConfigVIN: cfg.KeepAwake.VIN,
 			Runner: system.Exec{Log: log}, Log: log,
+			Settle: 2 * time.Second, BusyRetry: 3 * time.Second,
 		}
 	}
 
