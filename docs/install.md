@@ -1,9 +1,10 @@
 # Installing Glovebox
 
-There are two ways to get Glovebox onto a Pi:
+There are three ways to get Glovebox running:
 
-- **[Flash the Glovebox image](#flash-the-glovebox-image)** onto a new card, for a Pi Zero 2 W. This is the easiest, and the image is cut down to exactly what Glovebox needs, so it boots faster and leaves more room for footage.
-- **[Install on Raspberry Pi OS or another board](#install-on-raspberry-pi-os-or-another-board)** you've already set up, without reflashing. The image is only for the Pi Zero 2 W; the installer checks other boards and installs where Glovebox can work.
+- **[Flash the Pi Zero 2 W image](#flash-the-glovebox-image)** onto a new card — the easiest path for Raspberry Pi Zero 2 W, cut down to boot fast and leave more room for footage.
+- **[Flash the Radxa Cubie A7Z image](cubie-a7z.md)** — pre-built Debian 13 image with Wi-Fi 6, hardware AES, and Cubie A7Z tuning.
+- **[Install on Raspberry Pi OS or another Debian board](#install-on-raspberry-pi-os-or-another-board)** you've already set up, without reflashing.
 
 Either way, you then [set it up from your phone](#set-up-from-your-phone) in a wizard. No files to edit.
 
@@ -103,7 +104,7 @@ Plug the Pi into the car if it isn't already. The car's dashcam icon should show
 ## Changing settings later
 
 - **Settings → Guided setup** runs the wizard again. What's set up already is folded into a summary with a button to change just that part.
-- **Settings** itself shows all backup and drive settings on one page.
+- **Settings** is organized into **Backups**, **Extra drives**, **Storage** (Drive History Buffer slider), **Security**, and **Updates** tabs.
 - **Moved house or changed your Wi-Fi?** Put an empty file named `glovebox-setup` on the card's boot partition (the drive called **bootfs** on a computer) and restart the Pi. The setup network comes back until you've finished the wizard again.
 
 <img src="screenshots/setup.png" alt="Guided setup run again: Wi-Fi, backups, extra drives and the car folded into summaries, each with a Change button">

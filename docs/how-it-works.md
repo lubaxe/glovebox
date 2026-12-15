@@ -71,7 +71,7 @@ Glovebox indexes them like any other clips but marks them encrypted: the web UI 
 Instead of the car's encryption, Glovebox can encrypt the footage on the Pi with a key that belongs to you. Clips stay plain for the car's own Dashcam viewer, Glovebox's player and the backup, but the card on its own can't be read. Turn it on in Settings → **Security**, after turning off Encrypt Dashcam Recordings in the car. The three choices (nothing, Glovebox, Tesla) are compared in the [README](../README.md#encryption).
 
 1. **Your key.** Glovebox makes an [age](https://age-encryption.org) key pair in your browser and gives you the key file to keep; only its public half goes to the Pi. You can use a key of your own (`age-keygen`) instead.
-2. **Encrypt the drive.** This needs your key, the car paired on the Car page, and everything backed up, because it **erases** the backingfiles partition: the car's drive, snapshots and log. Glovebox restarts, makes the partition a LUKS2 volume (Adiantum, which the Pi Zero 2 W runs at over 100 MB/s without AES instructions), and the car gets a fresh, empty drive a minute or two later.
+2. **Encrypt the drive.** This needs your key, the car paired on the Car page, and everything backed up, because it **erases** the backingfiles partition: the car's drive, snapshots and log. Glovebox restarts, makes the partition a LUKS2 volume (Adiantum on Pi Zero 2 W, which runs at over 100 MB/s without AES instructions; hardware-accelerated `aes-xts-plain64` / `xts-aes-ce` on boards with ARMv8.2 AES such as the Radxa Cubie A7Z), and the car gets a fresh, empty drive a minute or two later.
 
 How it opens:
 
@@ -95,7 +95,7 @@ The backup target is an SMB share, an NFS export, a folder on a server reached w
 - **rclone** runs as a server on localhost (`rclone rcd`) for the duration of a run and gets one request per file, so it starts and logs in to the remote once. Its config is `/etc/glovebox/rclone.conf`.
 - `/backingfiles/archive-state.json` records each uploaded file and its size: nothing is uploaded twice, an interrupted run resumes, and a clip that was first caught mid-recording is uploaded again once complete. It's written so a power cut can't corrupt it; if it's ever unreadable, Glovebox starts over and skips files already on the share.
 - RecentClips (all driving footage) can be backed up too: tick it in setup (`archive.recent`). It's off by default: an hour of HW4 driving is roughly 15–20 GB.
-- Measured on a Pi Zero 2 W: about 2.5–3.5 MB/s over its 2.4 GHz Wi-Fi, so an hour of HW4 driving takes 1.5–2 hours to copy.
+- Measured throughput: about **2.5–3.5 MB/s** on a Pi Zero 2 W (2.4 GHz Wi-Fi, ~1.5–2 hours per hour of HW4 driving), and about **4–8 MB/s** on a Radxa Cubie A7Z (5 GHz Wi-Fi 6).
 
 ## Music, light show and Boombox drives
 
@@ -152,7 +152,9 @@ The journal is kept in memory to spare the SD card, so it's lost when the car cu
 | `GET /api/snapshots/{id}/files` | Files in a snapshot |
 | `GET /api/events?kind=sentry\|saved`, `GET /api/events/{kind}/{id}[?encrypted=1]` | Events and their clips |
 | `GET /api/recent` | Recent clips |
-| `GET /media/{snapshot}/{path}` | A clip, thumbnail or event.json (supports Range) |
+| `GET /media/{snapshot}/{path}` | A clip, thumbnail or event.json (supports Range; `?keyframes=1` for Low data mode) |
+| `GET /api/telemetry/{snapshot}/{path}` | Recorded Tesla SEI telemetry samples extracted from an H.264 clip |
+| `GET /api/storage`, `POST /api/storage/resize` | Card usage breakdown and Drive History Buffer resize (`{"confirm": "ERASE"}`) |
 | `GET /api/events/{kind}/{id}/zip[?encrypted=1]`, `GET /api/recent/zip?from=…&to=…[&encrypted=1]` | Every camera of an event, or of the recent clips between two start times, as one zip |
 | `GET /api/archive`, `POST /api/archive/run` | Backup status, start a run now |
 | `GET /api/wifi`, `GET /api/wifi/networks`, `POST /api/wifi/join`, `POST /api/setup/finish` | First-run wizard: Wi-Fi state and the setup network, networks in range, join one, finish (or skip) the wizard. Changes must be sent as JSON. |

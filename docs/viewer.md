@@ -4,11 +4,13 @@
 
 Opening an unencrypted event or drive enters the cinema viewer. Use the thumbnail rail to select Front, Rear, Left/Right repeaters, Left/Right pillars or Grid. Thumbnails reuse the existing decoded video frames; they do not open duplicate video streams. Camera playback and minute selection continue to use the existing synchronized player.
 
-The top controls open clip details, enter/exit fullscreen where supported, download the selected camera's current minute, and close the viewer. Close restores the normal desktop/sidebar or mobile bottom navigation. The details panel contains event information, minute selection and all downloads. Space plays/pauses, left/right arrows seek five seconds, and Escape closes details or the viewer (the browser handles Escape from native fullscreen).
+The top controls toggle the telemetry HUD, open clip details, enter/exit fullscreen where supported, download the selected camera's current minute, and close the viewer. Close restores the normal desktop/sidebar or mobile bottom navigation. In Grid mode, the playback bar docks cleanly below the 6-camera grid so it never covers footage.
+
+Keyboard shortcuts: `Space` / `k` play/pause, `←` / `→` seek ±5s (`Shift` for ±30s), `j` / `l` seek ±10s, `[` / `]` previous/next minute, `g` toggle Grid, `1`–`6` select camera, `h` toggle HUD, `i` clip details, `f` fullscreen, `u` speed units, and `Esc` close details or viewer.
 
 ## Low data
 
-The Pi's Wi-Fi carries about 25 Mbit/s, and a minute of HW4 footage needs about 43 for all six cameras (the front alone about 10). So in Full quality only the camera on screen streams; the others keep the frame they loaded, and the grid streams all six and can stall.
+The Pi's Wi-Fi carries about 25 Mbit/s, and a minute of HW4 footage needs about 43 for all six cameras (the front alone about 10). In Full quality single-camera mode, only the visible camera loads, streams, and preloads (cutting bandwidth and browser decoder usage by 6×). Switching to Grid streams all six cameras with staggered next-minute preloads and barrier-synchronized seeking.
 
 **Low data** (next to the speed menu; the browser remembers it) plays every camera's keyframes only. Tesla's cameras write one every half second, so that's 2 frames a second at full resolution, about a fifth of the bytes: roughly 2 Mbit/s for the front camera and 1.1 for each of the others, 7.5 for all six. Every camera plays, in the grid and in the thumbnails, and the next minute buffers for all of them.
 
@@ -26,13 +28,13 @@ Tesla publishes the [SEI metadata schema](https://github.com/teslamotors/dashcam
 
 The Go reader independently implements that published wire schema. It reads H.264 SEI user data and MP4 sample timing / chunk tables, supports 32/64-bit chunk offsets, variable frame durations, zero-duration samples and ordinary trim/initial-empty edit lists. Decode timestamps match the existing Glovebox media route's composition-offset patch. Nonlinear edit lists, fragmented MP4, unsupported codecs and malformed tables are not guessed at. No third-party parser code or new runtime dependency is bundled.
 
-The browser selects the latest recorded sample at or before displayed media time. Video-frame callbacks drive the HUD when supported; timeupdate is the fallback. Seeking backwards and changing minutes select new data, and abort obsolete requests. The browser caches at most six per-file telemetry responses. Thumbnails draw at no more than four refreshes/second; video streams remain the original synchronized set.
+The browser selects the latest recorded sample at or before displayed media time. Video-frame callbacks drive the HUD when supported; timeupdate is the fallback. Seeking backwards and changing minutes select new data, and abort obsolete requests. The browser caches at most six per-file telemetry responses. Rail thumbnails only redraw when paused, loaded, or seeked (never calling `drawImage(video)` during active playback, which prevents Safari macOS VideoToolbox black-frame flicker).
 
 ## Endpoint and privacy
 
 GET /api/telemetry/{snapshot}/{path...} opens only files already permitted by the clip library and snapshot index. It shares the existing local-network access model of recordings, including sensitive location data. Do not expose the device interface to the public internet. There is no upload to Tesla or an outside telemetry service. Original files are not changed.
 
-Parsing is bounded: MP4 metadata size, table/sample counts, per-frame NAL count and SEI size have limits; concurrent endpoint scans are limited to two and cancellation is checked during extraction. Video pixel data is skipped, not decoded by the server. On-device timing/performance still needs validation on the target board.
+Parsing is bounded: MP4 metadata size, table/sample counts, per-frame NAL count and SEI size have limits; concurrent endpoint scans scale between 2 and 4 workers based on CPU cores, and cancellation is checked during extraction. Video pixel data is skipped, not decoded by the server.
 
 ## Validation and local previews
 

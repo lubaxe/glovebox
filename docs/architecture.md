@@ -1,14 +1,14 @@
 # Glovebox architecture
 
-Glovebox is a single Go service (`glovebox`) on a minimal Raspberry Pi OS image. Everything it does, from presenting the car's drive to the setup wizard, runs in that one process.
+Glovebox is a single Go service (`glovebox`) on a minimal 64-bit Debian 13 (Trixie) image. Everything it does, from presenting the car's drive to the setup wizard, runs in that one process.
 
 ## Target hardware
 
-- Raspberry Pi Zero 2 W: 4× Cortex-A53, 512 MB RAM (about 415 MB usable), 2.4 GHz Wi-Fi only, one USB OTG port
-- 64-bit Raspberry Pi OS (Debian 13 trixie), built by `pi-gen-sources`
-- A high-endurance microSD card holds the OS, the backing files and the snapshots
+- **Raspberry Pi Zero 2 W:** 4× Cortex-A53, 512 MB RAM (~415 MB usable), 2.4 GHz Wi-Fi, one USB OTG port — minimal image built by `pi-gen-sources`
+- **Radxa Cubie A7Z (1 GB):** 8× Allwinner A733 (ARMv8.2 hardware AES/SHA), 1 GB RAM, dual-band Wi-Fi 6, Bluetooth 5.4, USB 2.0 Type-C OTG — image built by `radxa-a733-sources`
+- A high-endurance microSD card holds the OS, the backing files, snapshots, and the clip store
 
-Budget: the service should stay under ~50 MB RSS in normal operation.
+Budget: the service stays under ~50 MB RSS in normal operation (soft memory limit scales with board RAM).
 
 ## How footage gets from the car to the NAS
 
@@ -57,7 +57,9 @@ internal/store/      the clip store: drives cloned out of snapshots, kept until 
 internal/exfat/      where files lie in an exFAT image, read without mounting it
 internal/archive/    reachability, upload queue and state, targets (SMB/NFS/rsync/rclone), mirroring folders
 internal/keepawake/  keep the car awake over Bluetooth while archiving (tesla-control)
-internal/mp4fix/     serve Tesla's MP4s so Chromium can play them
+internal/mp4fix/     serve Tesla's MP4s so Chromium can play them (reusable Layout LRU + keyframes)
+internal/telemetry/  Tesla H.264 SEI recorded vehicle telemetry extraction
+internal/update/     self-updater: GitHub release check, SHA256 verification, -prepare-update
 internal/logfile/    a log on backingfiles that survives power cuts
 internal/system/     running commands and background processes, with fakes for tests
 internal/bootfs/     serialized writable scopes for the normally read-only boot mount
@@ -69,7 +71,7 @@ Everything that touches the system (`mount`, `losetup`, configfs, `fsck`, `nmcli
 
 ## Done and next
 
-Done: the drive and snapshots, the clip index and web UI, archiving to SMB, NFS, rsync and rclone, keep-awake, the minimal image, extra drives, the setup page, the setup network, the first-run wizard and drive encryption (key file on the Pi; unlocked by the car check).
+Done: the drive and snapshots, the clip store and Storage split slider, the 6-camera cinema viewer with SEI telemetry HUD, archiving to SMB/NFS/rsync/rclone, BLE keep-awake (with command settle and retry), minimal Pi Zero 2 W and Radxa Cubie A7Z images, extra drives, the first-run phone wizard, drive encryption (Adiantum on Pi; hardware ARMv8.2 AES on Cubie A7Z), and hardware watchdog support.
 
 Boot protection keeps the standard boot filesystem read-only between checked maintenance scopes. Recovery exports use durable replacement and encryption checks recovery-output access before erasing the old filesystem. These reduce write exposure; they do not establish the cause of the October 2026 corruption incident or guarantee whole-card power-loss safety.
 

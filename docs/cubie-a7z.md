@@ -1,12 +1,12 @@
 # Running Glovebox on the Radxa Cubie A7Z (1 GB)
 
-The **Radxa Cubie A7Z** (Allwinner A733, 8 cores, 1 GB RAM, Wi-Fi 6, Bluetooth 5.4, ARMv8.2 hardware AES/SHA) is a drop-in Pi Zero form-factor upgrade over the Pi Zero 2 W with 5–10× faster Wi-Fi backups and hardware-accelerated LUKS2 / SMB 3.x encryption.
+The **Radxa Cubie A7Z** (Allwinner A733, 8 cores, 1 GB RAM, Wi-Fi 6, Bluetooth 5.4, ARMv8.2 hardware AES/SHA) is a drop-in Pi Zero form-factor upgrade over the Pi Zero 2 W with 2–3× faster 5 GHz Wi-Fi 6 backups (~4–8 MB/s in a garage) and hardware-accelerated LUKS2 / SMB 3.x encryption.
 
 ## Hardware checklist
 
 - **Radxa Cubie A7Z (1 GB RAM)**
 - **Bundled dual-band FPC antenna** attached to the onboard u.FL connector (critical for 5 GHz Wi-Fi in a garage)
-- **Small passive stick-on aluminum heatsink** on the A733 SoC (no fan needed; prevents thermal throttling inside a closed glovebox)
+- **Passive stick-on heatsink + vented/open enclosure** on the A733 SoC (avoid sealed solid plastic cases, which heat-soak the SoC and Wi-Fi chip during long uploads)
 - **High-endurance microSD card** (128 GB or 256 GB, e.g. SanDisk Max Endurance or Samsung PRO Endurance)
 - **Data-capable USB-C cable** plugged into the Cubie A7Z's **USB 2.0 Type-C OTG** port (not the USB 3.1 host port)
 
@@ -14,7 +14,13 @@ The **Radxa Cubie A7Z** (Allwinner A733, 8 cores, 1 GB RAM, Wi-Fi 6, Bluetooth 5
 
 **Option A — Pre-built Glovebox Cubie A7Z image (recommended):**
 
-Run the **Build Cubie A7Z image** GitHub Actions workflow (`.github/workflows/build-cubie-a7z-image.yml`) to build `glovebox-<version>-cubie-a7z.img.xz` from Radxa's latest official `radxa-a733` Debian Trixie CLI release with Glovebox (`GOARM64=v8.2`), `tesla-control`, all dependencies, and the OS tuning below already baked in (including an unexpanded rootfs so Glovebox creates a dedicated XFS `/backingfiles` partition on first boot). Flash it with Raspberry Pi Imager (Use custom) or balenaEtcher, then skip straight to step 2.
+Download the latest `glovebox-cubie-a7z-*.img.xz` from [GitHub Releases](https://github.com/lubaxe/glovebox/releases) (built by `.github/workflows/build-cubie-a7z-image.yml` from Radxa's official `radxa-a733` Debian 13 CLI release). It ships with:
+- Glovebox (`GOARM64=v8.2`) and `tesla-control` (patched for AIC8800D80 BLE scanning)
+- Compiled ARMv8.2 hardware AES kernel modules (`aes-ce-blk`, `xts-aes-ce`) for near-zero-CPU LUKS2 encryption
+- `bluetoothd` disabled (prevents Linux 6.6.98 HCI deadlock with `tesla-control`)
+- Hardware watchdog armed (`RuntimeWatchdogSec=30s`), volatile `journald`, zram swap, Wi-Fi powersave off, and an unexpanded rootfs so Glovebox creates a dedicated XFS `/backingfiles` partition on first boot
+
+Flash it with Raspberry Pi Imager (Use custom) or balenaEtcher, then skip straight to step 2.
 
 **Option B — Manual install on Radxa Debian 13 (Trixie) CLI:**
 
@@ -77,8 +83,8 @@ cam_size = "32G"
 [archive.smb]
 # Empty negotiates SMB 3.1.1 — fast on Cubie A7Z thanks to hardware AES/SHA.
 version = ""
-# Saturate 5 GHz Wi-Fi 6 (default 4 is tuned for Pi Zero 2 W's 2.4 GHz link).
-parallel = 8
+# 2 parallel streams keep throughput high on AIC8800D80 without bufferbloat or excess heat.
+parallel = 2
 ```
 
 Restart the service after editing:
