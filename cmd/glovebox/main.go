@@ -478,9 +478,37 @@ func newEncryption(cfg config.Config, car *keepawake.Car, log *slog.Logger, conf
 		Log:         log,
 	}
 	if car != nil {
-		enc.Check = car.Verify
+		enc.Check = func(ctx context.Context) error {
+			waitForBluetooth(ctx, 5*time.Second)
+			return car.Verify(ctx)
+		}
 	}
 	return enc
+}
+
+// waitForBluetooth polls for a kernel Bluetooth adapter (hci0, etc.) to finish
+// probing at boot before running tesla-control, avoiding a wasted failed BLE
+// attempt and retry backoff while USB/SDIO Bluetooth firmware is still loading.
+func waitForBluetooth(ctx context.Context, maxWait time.Duration) {
+	if matches, _ := filepath.Glob("/sys/class/bluetooth/hci*"); len(matches) > 0 {
+		return
+	}
+	deadline := time.NewTimer(maxWait)
+	defer deadline.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-tick.C:
+			if matches, _ := filepath.Glob("/sys/class/bluetooth/hci*"); len(matches) > 0 {
+				return
+			}
+		}
+	}
 }
 
 // encryptDrive turns the plain backingfiles partition into an encrypted

@@ -191,8 +191,9 @@ sudo install -d "$mnt/etc/systemd/journald.conf.d"
 printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=20M\n' | sudo tee "$mnt/etc/systemd/journald.conf.d/50-glovebox.conf" > /dev/null
 
 # Arm the A733 hardware watchdog so a wedged driver or hung shutdown resets cleanly.
+# Allwinner sunxi-wdt has a hardware maximum timeout of 16s (higher values fail with EINVAL).
 sudo install -d "$mnt/etc/systemd/system.conf.d"
-printf '[Manager]\nRuntimeWatchdogSec=30s\nRebootWatchdogSec=30s\n' | sudo tee "$mnt/etc/systemd/system.conf.d/50-glovebox-watchdog.conf" > /dev/null
+printf '[Manager]\nRuntimeWatchdogSec=16s\nRebootWatchdogSec=16s\n' | sudo tee "$mnt/etc/systemd/system.conf.d/50-glovebox-watchdog.conf" > /dev/null
 
 # Larger TCP socket buffers and steady pacing for Wi-Fi 6 garage backups.
 # (Radxa's 6.6 aw2511 kernel ships reno/cubic without tcp_bbr.)
@@ -219,7 +220,8 @@ fi
 # ---- 5. Upgrade Radxa/Debian packages & install Glovebox dependencies -------
 
 echo "Updating packages and configuring services inside arm64 chroot"
-sudo chroot "$mnt" /bin/bash -eu << 'CHROOT_EOF'
+p3_partuuid=$(sudo blkid -s PARTUUID -o value "${loopdev}p3")
+sudo env P3_PARTUUID="$p3_partuuid" chroot "$mnt" /bin/bash -eu << 'CHROOT_EOF'
 export DEBIAN_FRONTEND=noninteractive
 export SYSTEMD_RELAX_ESP_CHECKS=1
 export NEEDRESTART_SUSPEND=1
@@ -229,7 +231,7 @@ apt-get full-upgrade -y -q -o Dpkg::Options::="--force-confold"
 apt-get install -y -q --no-install-recommends \
   xfsprogs cryptsetup-bin exfatprogs dosfstools fdisk \
   curl ca-certificates rsync rclone nfs-common openssh-client \
-  dnsmasq-base avahi-daemon iw zram-tools
+  dnsmasq-base avahi-daemon iw zram-tools device-tree-compiler
 
 # Prevent rootfs auto-expansion so Glovebox can create the XFS /backingfiles partition.
 apt-get purge -y -q cloud-initramfs-growroot || true
@@ -286,14 +288,74 @@ if [ -f /etc/default/zramswap ]; then
 fi
 
 # Enable Glovebox and SSH; disable background SD writers, conflicting USB/SMB daemons,
-# and bluetoothd (tesla-control uses raw HCI_CHANNEL_USER; bluetoothd racing HCIDEVDOWN
-# at boot triggers a Linux 6.6.98 mgmt_pending_foreach self-deadlock that wedges hci0).
+# unused display/console services, and bluetoothd (tesla-control uses raw HCI_CHANNEL_USER;
+# bluetoothd racing HCIDEVDOWN at boot triggers a Linux 6.6.98 mgmt_pending_foreach
+# self-deadlock that wedges hci0).
+systemctl set-default multi-user.target || true
 systemctl enable glovebox.service ssh.service || true
 systemctl disable apt-daily.timer apt-daily-upgrade.timer 2> /dev/null || true
 systemctl disable smbd.service nmbd.service bluetooth.service 2> /dev/null || true
 for svc in radxa-adbd.service adbd.service; do
   systemctl disable "$svc" 2> /dev/null || true
 done
+for svc in hdmi-toggle-once.service a733-kmscon-hotplug.service plymouth-start.service; do
+  systemctl disable "$svc" 2> /dev/null || true
+  systemctl mask "$svc" 2> /dev/null || true
+done
+
+# Fast-boot DT overlay: disable unused eDP display (~5.5s AUX timeout) and PCIe
+# root complex (~2.1s link-speed timeout) on the headless Cubie A7Z.
+mkdir -p /boot/dtbo
+cat > /tmp/cubie-a7z-headless-fastboot.dts << 'DTSEOF'
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "radxa,cubie-a7z", "allwinner,sun60iw2p1";
+
+    fragment@0 {
+        target = <&edp0>;
+        __overlay__ {
+            status = "disabled";
+        };
+    };
+
+    fragment@1 {
+        target = <&pcie_rc>;
+        __overlay__ {
+            status = "disabled";
+        };
+    };
+};
+DTSEOF
+dtc -@ -I dts -O dtb -o /boot/dtbo/cubie-a7z-headless-fastboot.dtbo /tmp/cubie-a7z-headless-fastboot.dts
+rm -f /tmp/cubie-a7z-headless-fastboot.dts
+
+# U-Boot extlinux menu: hide prompt and use minimum non-infinite timeout (0.1s).
+# IMPORTANT: timeout 0 means INFINITE wait in U-Boot sysboot/extlinux; always use 1.
+mkdir -p /usr/share/u-boot-menu/conf.d
+printf 'U_BOOT_PROMPT=0\nU_BOOT_TIMEOUT=1\n' > /usr/share/u-boot-menu/conf.d/zz-glovebox.conf
+u-boot-update
+
+# Speed up U-Boot kernel load: gzip the 24 MB uncompressed ARM64 Image (~10 MB,
+# auto-decompressed by stock U-Boot booti) and boot label l0 directly via
+# root=PARTUUID=... without loading the 45 MB initrd (label l0r rescue keeps initrd).
+if [ -n "$kver" ] && [ -f "/boot/vmlinuz-$kver" ] && [ -n "${P3_PARTUUID:-}" ] && [ -f /boot/extlinux/extlinux.conf ]; then
+  gzip -1 -c "/boot/vmlinuz-$kver" > "/boot/vmlinuz-$kver.gz"
+  python3 - "$kver" "$P3_PARTUUID" << 'PYEOF'
+import re, sys
+kver, partuuid = sys.argv[1], sys.argv[2]
+p = "/boot/extlinux/extlinux.conf"
+s = open(p).read()
+s = s.replace(f"\tlinux /boot/vmlinuz-{kver}\n", f"\tlinux /boot/vmlinuz-{kver}.gz\n", 1)
+s = s.replace(f"\tinitrd /boot/initrd.img-{kver}\n", "", 1)
+s = re.sub(r"root=UUID=[0-9a-fA-F-]+", f"root=PARTUUID={partuuid}", s, count=1)
+assert "timeout 0\n" not in s, "Refusing to write extlinux.conf with infinite timeout 0"
+assert f"vmlinuz-{kver}.gz\n" in s, "Missing gzipped kernel entry"
+assert f"root=PARTUUID={partuuid}" in s, "Missing PARTUUID root"
+open(p, "w").write(s)
+PYEOF
+fi
 
 # Ensure each flashed card generates its own SSH host keys & machine-id on first boot.
 rm -f /etc/ssh/ssh_host_*
@@ -310,6 +372,51 @@ if [ -n "$resolv_backup" ]; then
   sudo cp -a "$resolv_backup" "$mnt/etc/resolv.conf"
   rm -f "$resolv_backup"
 fi
+
+# Generate stock-compatible 64 KiB CRC32 uboot.env with bootdelay=0 and no
+# preboot (skips 3s U-Boot countdown + usb start on stock U-Boot).
+echo "Generating fast-boot uboot.env for stock U-Boot"
+uboot_bin="$mnt/usr/lib/u-boot/radxa-cubie-a7s/u-boot-sunxi-with-spl.bin"
+if [ ! -f "$uboot_bin" ]; then
+  uboot_bin="$work_img"
+fi
+python3 - "$uboot_bin" "$WORKDIR/uboot.env" << 'PYEOF'
+import struct, sys, zlib
+src, dst = sys.argv[1], sys.argv[2]
+with open(src, "rb") as f:
+    raw = f.read(4 * 1024 * 1024)
+marker = b"bootcmd=run distro_bootcmd\x00"
+start = raw.find(marker)
+if start == -1:
+    raise SystemExit(f"Default U-Boot environment not found in {src}")
+end = raw.find(b"\x00\x00", start)
+entries = [e.decode("ascii") for e in raw[start:end].split(b"\x00") if e]
+overrides = {
+    "bootdelay": "0",
+    "preboot": "",
+    "stdin": "serial",
+    "boot_targets": "mmc_auto",
+}
+out, seen = [], set()
+for e in entries:
+    k = e.split("=", 1)[0]
+    if k in overrides:
+        out.append(f"{k}={overrides[k]}")
+        seen.add(k)
+    else:
+        out.append(e)
+for k, v in overrides.items():
+    if k not in seen:
+        out.append(f"{k}={v}")
+payload = b"\x00".join(x.encode("ascii") for x in out) + b"\x00\x00"
+body = payload.ljust(65536 - 4, b"\x00")
+env_bin = struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF) + body
+with open(dst, "wb") as f:
+    f.write(env_bin)
+PYEOF
+sudo install -m 0600 "$WORKDIR/uboot.env" "$mnt/config/uboot.env"
+sudo install -m 0600 "$WORKDIR/uboot.env" "$mnt/boot/efi/uboot.env"
+rm -f "$WORKDIR/uboot.env"
 
 # ---- 6. Clean unmount, shrink/trim & compress final image -------------------
 
