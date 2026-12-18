@@ -377,3 +377,27 @@ func TestWaitForInterfaceAppearsLate(t *testing.T) {
 		t.Fatalf("waitForInterface = (%q, %v), want (wlan0, true)", iface, ok)
 	}
 }
+
+func TestStatusUnescapesSSID(t *testing.T) {
+	m, r := newManager(t, func(cmd string) ([]byte, error) {
+		if strings.Contains(cmd, "device show wlan0") {
+			return []byte("GENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:Home\\:5G\nIP4.ADDRESS[1]:192.168.1.50/24\n"), nil
+		}
+		if strings.Contains(cmd, "802-11-wireless.ssid") {
+			if !strings.HasSuffix(cmd, "connection show Home:5G") {
+				return nil, errors.New("connection looked up by its escaped name")
+			}
+			return []byte("Home\\:5G\n"), nil
+		}
+		return nil, nil
+	})
+	st := m.Status(context.Background())
+	if !st.Connected || st.SSID != "Home:5G" || st.Address != "192.168.1.50" {
+		t.Errorf("status = %+v, want SSID Home:5G", st)
+	}
+	for _, cmd := range r.Commands() {
+		if strings.Contains(cmd, `Home\:5G`) {
+			t.Errorf("escaped name used in command: %s", cmd)
+		}
+	}
+}
