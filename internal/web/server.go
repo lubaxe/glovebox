@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -116,13 +117,41 @@ var gzipPool = sync.Pool{
 	},
 }
 
+// acceptsGzip reports whether an Accept-Encoding header allows gzip.
+// An explicit gzip entry wins over a wildcard, and q=0 means the client
+// refuses that coding.
+func acceptsGzip(header string) bool {
+	wildcard := false
+	for _, part := range strings.Split(header, ",") {
+		fields := strings.Split(part, ";")
+		token := strings.ToLower(strings.TrimSpace(fields[0]))
+		if token != "gzip" && token != "*" {
+			continue
+		}
+		q := 1.0
+		for _, param := range fields[1:] {
+			name, value, ok := strings.Cut(strings.TrimSpace(param), "=")
+			if ok && strings.EqualFold(name, "q") {
+				if parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+					q = parsed
+				}
+			}
+		}
+		if token == "gzip" {
+			return q > 0
+		}
+		wildcard = q > 0
+	}
+	return wildcard
+}
+
 // shouldGzip reports whether a request path benefits from gzip compression.
 // Already-compressed video, thumbnails and zip archives are skipped.
 func shouldGzip(r *http.Request) bool {
 	if r.Method != http.MethodGet {
 		return false
 	}
-	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") || r.Header.Get("Range") != "" {
+	if !acceptsGzip(strings.Join(r.Header.Values("Accept-Encoding"), ",")) || r.Header.Get("Range") != "" {
 		return false
 	}
 	p := r.URL.Path

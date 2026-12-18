@@ -136,3 +136,41 @@ func TestGzipAndETag(t *testing.T) {
 		t.Fatalf("304 should not set Content-Encoding, got %q", rec.Header().Get("Content-Encoding"))
 	}
 }
+
+func TestShouldGzipAcceptEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		accept string
+		want   bool
+	}{
+		{"gzip", true},
+		{"gzip, deflate, br", true},
+		{"br, gzip;q=0.5", true},
+		{"GZIP", true},
+		{"*", true},
+		{"gzip;q=0", false},
+		{"gzip; q=0.0", false},
+		{"br, gzip;q=0, *;q=0.5", false},
+		{"*;q=0", false},
+		{"xgzip", false},
+		{"deflate", false},
+		{"", false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		if tc.accept != "" {
+			req.Header.Set("Accept-Encoding", tc.accept)
+		}
+		if got := shouldGzip(req); got != tc.want {
+			t.Errorf("Accept-Encoding %q: shouldGzip = %v, want %v", tc.accept, got, tc.want)
+		}
+	}
+
+	// A client refusing gzip gets a plain response, not a gzipped one.
+	s := &Server{Version: "test", Status: fakeStatus{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	req.Header.Set("Accept-Encoding", "gzip;q=0")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if got := rec.Header().Get("Content-Encoding"); got != "" {
+		t.Errorf("Content-Encoding = %q, want none for gzip;q=0", got)
+	}
+}
