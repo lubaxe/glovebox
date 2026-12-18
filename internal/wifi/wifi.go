@@ -308,7 +308,11 @@ func (m *Manager) client(ctx context.Context) (connected bool, ssid, addr string
 		return false, "", ""
 	}
 	for _, line := range strings.Split(string(out), "\n") {
-		k, v, _ := strings.Cut(line, ":")
+		f := splitTerse(line)
+		if len(f) < 2 {
+			continue
+		}
+		k, v := f[0], strings.Join(f[1:], ":")
 		switch {
 		case k == "GENERAL.STATE":
 			connected = strings.HasPrefix(v, "100") // "100 (connected)"
@@ -325,7 +329,7 @@ func (m *Manager) client(ctx context.Context) (connected bool, ssid, addr string
 	if ssid != "" {
 		if out, err := m.Runner.Run(ctx, "nmcli", "-t", "-g", "802-11-wireless.ssid", "connection", "show", ssid); err == nil {
 			if name := strings.TrimSpace(string(out)); name != "" {
-				ssid = name
+				ssid = strings.Join(splitTerse(name), ":")
 			}
 		}
 	}
